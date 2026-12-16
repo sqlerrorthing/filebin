@@ -233,12 +233,12 @@
     <ErrorBanner error={localError} />
 {:else if files}
     <div class="flex flex-col gap-1">
-        <span
-            >{m["files.counter"]({
+        <span>
+            {m["files.counter"]({
                 count: files.size,
                 max: limitsStore.data?.maxFilesPerFolder ?? "...",
-            })}</span
-        >
+            })}
+        </span>
         {#each filesArray as file (file.id)}
             <FileEntry
                 {file}

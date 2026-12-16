@@ -202,9 +202,9 @@
                     {m["share.modal.action-hint"]()}
                 </p>
                 <div class="bg-muted flex items-center gap-3 p-4">
-                    <span class="font-mono text-3xl font-bold tracking-widest"
-                        >{waitingState.code}</span
-                    >
+                    <span class="font-mono text-3xl font-bold tracking-widest">
+                        {waitingState.code}
+                    </span>
                     <button
                         class="hover:bg-background cursor-pointer border p-2"
                         onclick={() => copyCode(waitingState.code)}
@@ -235,9 +235,9 @@
                         justify-center gap-2 p-4 sm:gap-4"
                 >
                     {#each shareState.emojis as emoji}
-                        <span class="text-2xl select-none sm:text-4xl"
-                            >{emoji}</span
-                        >
+                        <span class="text-2xl select-none sm:text-4xl">
+                            {emoji}
+                        </span>
                     {/each}
                 </div>
                 <p class="text-muted-foreground text-center text-xs">
