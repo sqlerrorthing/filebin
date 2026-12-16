@@ -225,9 +225,9 @@
                     >
                         {#if isConfirming}
                             <Check class="h-4 w-4" />
-                            <span class="text-sm/2"
-                                >{m["common.actions.confirm"]()}</span
-                            >
+                            <span class="text-sm/2">
+                                {m["common.actions.confirm"]()}
+                            </span>
                         {:else}
                             <Trash class="h-4 w-4" />
                         {/if}

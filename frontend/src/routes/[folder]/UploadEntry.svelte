@@ -57,9 +57,9 @@
         </div>
 
         {#if upload.status.case === "error"}
-            <span class="text-destructive-foreground"
-                >{upload.status.error}</span
-            >
+            <span class="text-destructive-foreground">
+                {upload.status.error}
+            </span>
         {/if}
     </div>
 

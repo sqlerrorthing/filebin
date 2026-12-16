@@ -171,8 +171,9 @@
                     justify-center gap-2 p-4 sm:gap-4"
             >
                 {#each s.emojis as emoji}
-                    <span class="text-2xl select-none sm:text-4xl">{emoji}</span
-                    >
+                    <span class="text-2xl select-none sm:text-4xl">
+                        {emoji}
+                    </span>
                 {/each}
             </div>
             <div class="text-primary flex items-center gap-2 text-xs">
