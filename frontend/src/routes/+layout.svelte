@@ -6,6 +6,8 @@
     import * as m from "$lib/paraglide/messages";
     import { ParaglideMessage } from "@inlang/paraglide-js-svelte";
     import LanguageSwitch from "./LanguageSwitch.svelte";
+    import { uploadStore } from "$lib/stores/upload.svelte";
+    import { localizeHref } from "$lib/paraglide/runtime";
 
     let { children } = $props();
 
@@ -14,7 +16,13 @@
             await limitsStore.fetch();
         }
     });
+
+    function confirmLeaving(event: BeforeUnloadEvent) {
+        if (uploadStore.isActive) event.preventDefault();
+    }
 </script>
+
+<svelte:window onbeforeunload={confirmLeaving} />
 
 <svelte:head>
     <link rel="icon" href={favicon} />
@@ -27,11 +35,14 @@
                 border-b-2 border-dashed p-4 pb-2 text-center sm:flex-row
                 sm:text-left"
         >
-            <img
-                src={favicon}
-                class="h-auto w-32 min-w-32 object-cover sm:w-24 sm:min-w-24"
-                alt=""
-            />
+            <a href={localizeHref("/")} title={m["common.actions.home"]()}>
+                <img
+                    src={favicon}
+                    class="h-auto w-32 min-w-32 object-cover sm:w-24
+                        sm:min-w-24"
+                    alt={m["common.actions.home"]()}
+                />
+            </a>
             <h2 class="text-md whitespace-pre-line">{m["head.title"]()}</h2>
         </div>
         <div class="p-4">

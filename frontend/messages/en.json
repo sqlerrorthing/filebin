@@ -10,7 +10,15 @@
             "confirm": "Confirm",
             "join": "Join",
             "upload": "Upload",
-            "copy-code": "Copy code"
+            "copy-code": "Copy code",
+            "copy-link": "Copy link",
+            "copied": "Copied",
+            "delete": "Delete",
+            "download": "Download",
+            "preview": "Preview",
+            "cancel": "Cancel",
+            "retry": "Retry",
+            "home": "Home"
         },
         "errors": {
             "generic": "Error: {error}"
@@ -29,12 +37,40 @@
         "errors": {
             "not-found": "Folder not found",
             "incorrect-id": "Folder id is incorrect"
-        }
+        },
+        "expires": "Available until {date}",
+        "back": "Back to folder “{name}”"
     },
     "files": {
         "drop-zone": "Drop files here",
         "limit-info": "Up to {limit}",
-        "counter": "{count} of {max}"
+        "counter": "{count} of {max}",
+        "empty": "No files here yet",
+        "size-counter": "{used} of {max}",
+        "full": "The folder is full",
+        "download-error": "Could not download the file: {error}",
+        "delete-error": "Could not delete the file: {error}"
+    },
+    "upload": {
+        "total": "Uploading",
+        "files-left": "Files left: {count}",
+        "time-left": "{time} left",
+        "failed": "Not uploaded: {count}",
+        "cancel-all": "Cancel all",
+        "retry-all": "Retry all",
+        "status": {
+            "queued": "Waiting in queue",
+            "finishing": "Saving on the server",
+            "retrying": "Connection lost, retrying"
+        },
+        "errors": {
+            "empty": "The file is empty",
+            "too-large": "The file is larger than {limit}",
+            "folder-full": "Not enough space in the folder",
+            "no-access": "No permission to upload to this folder",
+            "unreadable": "The browser could not read the file. Select it again",
+            "connection": "No connection to the server"
+        }
     },
     "share": {
         "modal": {

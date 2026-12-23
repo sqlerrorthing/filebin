@@ -1,80 +1,55 @@
 <script lang="ts">
+    import ProgressBar from "$lib/components/ProgressBar.svelte";
+    import * as m from "$lib/paraglide/messages";
     import { type UploadItem, uploadStore } from "$lib/stores/upload.svelte";
     import { formatBytes } from "$lib/utils";
-    import { LoaderCircle, RotateCcw, X } from "@lucide/svelte";
-    import { activeFolder } from "$lib/stores/folder.svelte";
-    import type { FileView } from "$lib/grpc/gen/folder/v1/files_pb";
+    import { RotateCcw, X } from "@lucide/svelte";
 
-    let {
-        upload = $bindable(),
-        onComplete = $bindable(),
-    }: {
-        upload: UploadItem;
-        onComplete: (file: FileView) => void;
-    } = $props();
+    let { upload }: { upload: UploadItem } = $props();
 
-    function retryUpload() {
-        if (activeFolder.ownedRef && activeFolder.key) {
-            uploadStore.retry(
-                upload.id!!,
-                activeFolder.key,
-                activeFolder.ownedRef
-            );
-        }
-    }
-
-    $effect(() => {
-        if (upload.status.case === "completed") {
-            onComplete(upload.status.file);
-            uploadStore.removeUpload(upload.id!!);
-        }
-    });
+    const status = $derived(upload.status);
 </script>
 
-<div class="flex w-full gap-2">
-    <div class="relative grid h-6 w-6 place-items-center">
-        {#if upload.status.case === "error"}
-            <button class="cursor-pointer" onclick={retryUpload}>
-                <RotateCcw class="col-start-1 row-start-1 h-full w-5" />
-            </button>
-        {:else}
-            <LoaderCircle
-                class="col-start-1 row-start-1 h-full w-full animate-spin"
-            />
-            <span class="col-start-1 row-start-1 text-xs">
-                {#if upload.status.case === "uploading"}
-                    {Math.round(upload.status.progress)}
-                {:else}
-                    0
-                {/if}
-            </span>
-        {/if}
-    </div>
-
-    <div class="min-w-0 flex-1">
-        <div class="">
-            {upload.file!!.name}
-        </div>
-
-        {#if upload.status.case === "error"}
-            <span class="text-destructive-foreground"
-                >{upload.status.error}</span
-            >
-        {/if}
-    </div>
-
-    <div class="flex gap-2">
-        <span class="text-muted-foreground text-sm">
-            {formatBytes(upload.file!!.size)}
+<div class="flex w-full flex-col gap-1 py-1">
+    <div class="flex items-center gap-2">
+        <span class="min-w-0 flex-1 truncate" title={upload.file.name}>
+            {upload.file.name}
         </span>
 
-        <div>
+        {#if status.case !== "error"}
+            <span class="font-medium tabular-nums">{upload.percent}%</span>
+        {:else if status.canRetry}
             <button
-                class="flex cursor-pointer justify-center"
-                onclick={() => uploadStore.removeUpload(upload.id!!)}
+                class="hover:bg-muted cursor-pointer p-2"
+                onclick={() => uploadStore.retry(upload)}
+                title={m["common.actions.retry"]()}
             >
-                <X class="h-4 w-4" />
+                <RotateCcw class="h-4 w-4" />
             </button>
-        </div>
+        {/if}
+
+        <button
+            class="hover:bg-muted cursor-pointer p-2"
+            onclick={() => uploadStore.remove(upload)}
+            title={m["common.actions.cancel"]()}
+        >
+            <X class="h-4 w-4" />
+        </button>
     </div>
+
+    {#if status.case === "error"}
+        <span class="text-destructive text-sm">{status.error}</span>
+    {:else}
+        <ProgressBar percent={upload.percent} label={upload.file.name} />
+        <span class="text-muted-foreground text-sm tabular-nums">
+            {#if status.case === "queued" || status.case === "finishing" || status.case === "retrying"}
+                {m[`upload.status.${status.case}`]()}
+            {:else}
+                {m["files.size-counter"]({
+                    used: formatBytes(upload.sentBytes, 1),
+                    max: formatBytes(upload.file.size, 1),
+                })}
+            {/if}
+        </span>
+    {/if}
 </div>

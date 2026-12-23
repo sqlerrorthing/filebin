@@ -2,7 +2,6 @@
     import {
         File,
         Download,
-        Trash,
         FileImage,
         FileVideo,
         FileAudio,
@@ -10,42 +9,76 @@
         FileArchive,
         FileCode,
         FileSpreadsheet,
+        X,
     } from "@lucide/svelte";
-    import type { DecryptedFileView } from "./FileList.svelte";
+    import { onDestroy } from "svelte";
+    import ConfirmButton from "$lib/components/ConfirmButton.svelte";
+    import ProgressBar from "$lib/components/ProgressBar.svelte";
+    import {
+        type DecryptedFileView,
+        previewKind,
+        saveFile,
+    } from "$lib/files/download";
+    import * as m from "$lib/paraglide/messages";
     import { formatBytes } from "$lib/utils";
+    import FilePreview from "./FilePreview.svelte";
 
     let {
-        file = $bindable(),
-        onDelete = $bindable(),
-        onDownload = $bindable(),
+        file,
+        onDelete,
+        onFetch,
     }: {
         file: DecryptedFileView;
         onDelete?: () => Promise<void>;
-        onDownload: (onProgress: (percent: number) => void) => Promise<void>;
+        onFetch: (
+            onProgress: (percent: number) => void,
+            signal: AbortSignal
+        ) => Promise<Uint8Array<ArrayBuffer>>;
     } = $props();
 
-    let isDownloading = $state(false);
     let progress = $state(0);
+    let error = $state<string | null>(null);
+    let fetching = $state.raw<AbortController | null>(null);
+    let preview = $state.raw<Uint8Array<ArrayBuffer> | null>(null);
 
-    const size = 16;
-    const strokeWidth = 2;
+    const kind = $derived(previewKind(file));
+    const FileIcon = $derived(getFileIcon(file.metadata.type));
 
-    const radius = (size - strokeWidth) / 2;
-    const circumference = 2 * Math.PI * radius;
+    onDestroy(() => fetching?.abort());
 
-    let clampedProgress = $derived(Math.min(95, Math.max(2, progress)));
+    async function load(use: (data: Uint8Array<ArrayBuffer>) => void) {
+        if (fetching) return;
 
-    let strokeDashoffset = $derived(
-        circumference - (clampedProgress / 100) * circumference
-    );
+        const controller = new AbortController();
+        fetching = controller;
+        progress = 0;
+        error = null;
 
-    async function clickDownload() {
         try {
-            progress = 0;
-            isDownloading = true;
-            await onDownload((p) => (progress = p));
+            const data = await onFetch(
+                (percent) => (progress = percent),
+                controller.signal
+            );
+            if (!controller.signal.aborted) use(data);
+        } catch (e) {
+            if (!controller.signal.aborted) {
+                error = m["files.download-error"]({
+                    error: e instanceof Error ? e.message : String(e),
+                });
+            }
         } finally {
-            isDownloading = false;
+            fetching = null;
+        }
+    }
+
+    async function handleDelete() {
+        error = null;
+        try {
+            await onDelete?.();
+        } catch (e) {
+            error = m["files.delete-error"]({
+                error: e instanceof Error ? e.message : String(e),
+            });
         }
     }
 
@@ -77,67 +110,77 @@
 
         return File;
     }
-
-    let FileIcon = $derived(getFileIcon(file.metadata.type));
 </script>
 
-<div class="flex h-full w-full gap-2">
-    <div class="flex h-6 w-6 items-center justify-center">
-        <FileIcon class="h-full w-5" />
-    </div>
-
-    <div class="min-w-0 flex-1">
+{#snippet name()}
+    <FileIcon class="h-5 w-5 shrink-0" />
+    <span class="min-w-0 truncate" title={file.metadata.path}>
         {file.metadata.path}
-    </div>
+    </span>
+{/snippet}
 
-    <div class="flex items-center gap-2 text-sm">
-        <span class="text-muted-foreground">
-            {formatBytes(file.size)}
+<div class="flex w-full flex-col gap-1">
+    <div class="flex w-full items-center gap-2">
+        {#if kind}
+            <button
+                class="hover:text-muted-foreground flex min-w-0 flex-1
+                    cursor-pointer items-center gap-2 py-1 text-left"
+                onclick={() => load((data) => (preview = data))}
+                title={m["common.actions.preview"]()}
+            >
+                {@render name()}
+            </button>
+        {:else}
+            <div class="flex min-w-0 flex-1 items-center gap-2 py-1">
+                {@render name()}
+            </div>
+        {/if}
+
+        <span class="text-muted-foreground text-sm whitespace-nowrap">
+            {formatBytes(file.size, 1)}
         </span>
 
-        <div>
-            {#if onDelete}
-                <button>
-                    <Trash />
+        <div class="flex items-center">
+            {#if fetching}
+                <span class="text-sm tabular-nums">{progress}%</span>
+                <button
+                    class="hover:bg-muted cursor-pointer p-2"
+                    onclick={() => fetching?.abort()}
+                    title={m["common.actions.cancel"]()}
+                >
+                    <X class="h-4 w-4" />
+                </button>
+            {:else}
+                <button
+                    class="hover:bg-muted cursor-pointer p-2"
+                    onclick={() =>
+                        load((data) => saveFile(file.metadata.path, data))}
+                    title={m["common.actions.download"]()}
+                >
+                    <Download class="h-4 w-4" />
                 </button>
             {/if}
-            <button
-                class="flex cursor-pointer justify-center"
-                onclick={clickDownload}
-                disabled={isDownloading}
-                title={isDownloading ? `${progress}%` : ""}
-            >
-                {#if isDownloading}
-                    <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 {size} {size}"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width={strokeWidth}
-                        stroke-linecap="round"
-                        style="width: {size}px; height: {size}px; min-width: {size}px;"
-                    >
-                        <circle
-                            cx={size / 2}
-                            cy={size / 2}
-                            r={radius}
-                            class="opacity-20"
-                        />
-
-                        <circle
-                            cx={size / 2}
-                            cy={size / 2}
-                            r={radius}
-                            stroke-dasharray={circumference}
-                            stroke-dashoffset={strokeDashoffset}
-                            class="origin-center -rotate-90 animate-spin
-                                transition-all duration-200 ease-out"
-                        />
-                    </svg>
-                {:else}
-                    <Download class="h-4 w-4" />
-                {/if}
-            </button>
+            {#if onDelete}
+                <ConfirmButton onConfirm={handleDelete} class="p-2" />
+            {/if}
         </div>
     </div>
+
+    {#if fetching}
+        <ProgressBar percent={progress} label={file.metadata.path} />
+    {/if}
+    {#if error}
+        <span class="text-destructive text-sm">{error}</span>
+    {/if}
 </div>
+
+{#if preview && kind}
+    {@const data = preview}
+    <FilePreview
+        {file}
+        {kind}
+        {data}
+        onDownload={() => saveFile(file.metadata.path, data)}
+        onClose={() => (preview = null)}
+    />
+{/if}

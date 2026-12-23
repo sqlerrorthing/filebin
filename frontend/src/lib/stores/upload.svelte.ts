@@ -1,328 +1,470 @@
-import { bufferToBase64, encryptBlob, exportKeyToArray } from "$lib/crypt";
-import { fileClient, useGrpc } from "$lib/grpc";
-import { create } from "@bufbuild/protobuf";
+import { encryptBlob, exportKeyToArray } from "$lib/crypt";
+import { ChunkEncryptor } from "$lib/files/encryptor";
+import { createUploadClient, fileClient } from "$lib/grpc";
+import type { OwnedFolderRef } from "$lib/grpc/gen/folder/v1/common_pb";
 import {
+    DeleteRequestSchema,
     FileMetadataSchema,
     type FileView,
     InitiateUploadRequestSchema,
+    ListFilesRequestSchema,
     UploadChunkRequestSchema,
 } from "$lib/grpc/gen/folder/v1/files_pb";
-import type { OwnedFolderRef } from "$lib/grpc/gen/folder/v1/common_pb";
-import { ctr } from "@noble/ciphers/aes.js";
-import { ghash } from "@noble/ciphers/_polyval.js";
-import {
-    AlgorithmSchema,
-    EncryptedVaultSchema,
-    VersionSchema,
-} from "$lib/grpc/gen/folder/v1/encryption_pb";
+import * as m from "$lib/paraglide/messages";
+import { activeFolder } from "$lib/stores/folder.svelte";
+import { limitsStore } from "$lib/stores/limits.svelte";
+import { formatBytes } from "$lib/utils";
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+
+const MAX_PARALLEL_UPLOADS = 3;
+
+/** Pauses before automatic retries. When they run out, the upload fails. */
+const RETRY_DELAYS_MS = [1_000, 3_000, 8_000];
+
+const SPEED_SAMPLE_MS = 500;
+const SPEED_WINDOW_SAMPLES = 10;
 
 type Status =
-    | {
-          case: "pending";
-      }
-    | {
-          case: "uploading";
-          progress: number;
-          controller: AbortController;
-      }
-    | {
-          case: "completed";
-          file: FileView;
-      }
-    | {
-          case: "error";
-          error: string;
-      }
-    | {
-          case: "canceled";
-      };
+    | { case: "queued" }
+    | { case: "uploading" }
+    /** Everything is sent, the server has not confirmed the file yet. */
+    | { case: "finishing" }
+    /** The connection failed, the upload will start again by itself. */
+    | { case: "retrying" }
+    | { case: "completed" }
+    | { case: "error"; error: string; canRetry: boolean };
 
-export class UploadItem {
-    id = $state<string>();
-    file = $state<File>();
-    status = $state<Status>({ case: "pending" });
-
-    constructor(file: File) {
-        this.file = file;
+class UploadFailure extends Error {
+    constructor(
+        message: string,
+        /** Trying the same file again can succeed. */
+        readonly canRetry: boolean,
+        /** Worth trying again without asking the user. */
+        readonly isTransient = false
+    ) {
+        super(message);
     }
 }
 
+function toFailure(error: unknown): UploadFailure {
+    if (error instanceof UploadFailure) return error;
+
+    // The browser lost access to the file: it was moved, changed or deleted.
+    if (error instanceof DOMException) {
+        return new UploadFailure(m["upload.errors.unreadable"](), false);
+    }
+
+    const { code, rawMessage } = ConnectError.from(error);
+
+    switch (code) {
+        case Code.Unauthenticated:
+            return new UploadFailure(m["upload.errors.no-access"](), false);
+        case Code.NotFound:
+            return new UploadFailure(m["folders.errors.not-found"](), false);
+        case Code.Aborted:
+            if (rawMessage.includes("full")) {
+                return new UploadFailure(
+                    m["upload.errors.folder-full"](),
+                    true
+                );
+            }
+            if (rawMessage.includes("file is too large")) {
+                return new UploadFailure(tooLargeMessage(), false);
+            }
+            break;
+        case Code.InvalidArgument:
+            return new UploadFailure(
+                m["common.errors.generic"]({ error: rawMessage }),
+                false
+            );
+        case Code.Unavailable:
+            return new UploadFailure(
+                m["upload.errors.connection"](),
+                true,
+                true
+            );
+    }
+
+    return new UploadFailure(
+        m["common.errors.generic"]({ error: rawMessage }),
+        true,
+        true
+    );
+}
+
+function tooLargeMessage(): string {
+    return m["upload.errors.too-large"]({
+        limit: formatBytes(limitsStore.data?.maxFileSize ?? 0),
+    });
+}
+
+/** Why a file can never be uploaded, or null if nothing is wrong with it. */
+export function fileProblem(file: File): string | null {
+    if (file.size === 0) return m["upload.errors.empty"]();
+
+    const limit = limitsStore.data?.maxFileSize;
+    if (limit !== undefined && file.size > limit) return tooLargeMessage();
+
+    return null;
+}
+
+/** Waits before a retry, and for the network when the device is offline. */
+async function waitForRetry(delay: number, signal: AbortSignal) {
+    await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay);
+        signal.addEventListener(
+            "abort",
+            () => {
+                clearTimeout(timer);
+                resolve();
+            },
+            { once: true }
+        );
+    });
+
+    if (navigator.onLine || signal.aborted) return;
+
+    await new Promise<void>((resolve) => {
+        window.addEventListener("online", () => resolve(), {
+            once: true,
+            signal,
+        });
+        signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+}
+
+export class UploadItem {
+    readonly id = crypto.randomUUID();
+    status = $state<Status>({ case: "queued" });
+    sentBytes = $state(0);
+
+    controller = new AbortController();
+
+    /**
+     * IV of the metadata sent with the last chunk. It is unique, so it shows
+     * whether the server stored the file when its answer got lost.
+     */
+    unconfirmedIv: string | null = null;
+
+    constructor(
+        readonly file: File,
+        readonly key: CryptoKey,
+        readonly folder: OwnedFolderRef
+    ) {}
+
+    get folderId(): string {
+        return this.folder.folderId!!.value;
+    }
+
+    get isActive(): boolean {
+        return this.status.case !== "completed" && this.status.case !== "error";
+    }
+
+    /** 100 only after the server has confirmed the file. */
+    get percent(): number {
+        if (this.status.case === "completed") return 100;
+        return Math.min(
+            99,
+            Math.floor((this.sentBytes / this.file.size) * 100)
+        );
+    }
+}
+
+type UploadedListener = (folderId: string, file: FileView) => void;
+
 class UploadStore {
     items = $state<UploadItem[]>([]);
+
+    /** Bytes per second over the last few seconds. */
+    speed = $state(0);
+
+    isActive = $derived(this.items.some((item) => item.isActive));
+
+    #listeners = new Set<UploadedListener>();
+    #speedTimer: ReturnType<typeof setInterval> | null = null;
+    #transferred = 0;
+
+    /** Calls `listener` for every finished file. Returns the unsubscriber. */
+    onUploaded(listener: UploadedListener): () => void {
+        this.#listeners.add(listener);
+        return () => this.#listeners.delete(listener);
+    }
 
     addFiles(
         files: FileList | File[],
         key: CryptoKey,
         ownedFolderRef: OwnedFolderRef
     ) {
-        const newItems = Array.from(files).map((file) => {
-            const item = new UploadItem(file);
-            item.id = crypto.randomUUID();
-            item.status.case = "pending";
-            return item;
-        });
+        for (const file of files) {
+            const item = new UploadItem(file, key, ownedFolderRef);
+            const failure = this.#checkLimits(item);
 
-        this.items = [...this.items, ...newItems];
-
-        for (const item of newItems) {
-            this.#uploadFile(item, key, ownedFolderRef).then();
+            if (failure) this.#fail(item, failure);
+            this.items.push(item);
         }
+
+        this.#schedule();
     }
 
-    async retry(id: string, key: CryptoKey, ownedFolderRef: OwnedFolderRef) {
-        const item = this.items.find((i) => i.id === id);
+    retry(item: UploadItem) {
+        if (item.status.case !== "error") return;
 
-        if (item) {
-            if (item.status.case === "uploading") {
-                item.status.controller.abort();
-            }
-
-            item.status.case = "pending";
-            await this.#uploadFile(item, key, ownedFolderRef);
+        const failure = this.#checkLimits(item);
+        if (failure) {
+            this.#fail(item, failure);
+            return;
         }
+
+        item.controller = new AbortController();
+        item.sentBytes = 0;
+        item.status = { case: "queued" };
+        this.#schedule();
     }
 
-    removeUpload(id: string) {
-        const item = this.items.find((i) => i.id === id);
-        if (item) {
-            if (item.status.case === "uploading") {
-                item.status.controller.abort();
-            }
-
-            item.status.case = "canceled";
-            this.items = this.items.filter((i) => i.id !== id);
-        }
+    remove(item: UploadItem) {
+        item.controller.abort();
+        this.items = this.items.filter((i) => i.id !== item.id);
+        this.#schedule();
     }
 
-    cancelAll() {
+    removeAll(folderId: string) {
         for (const item of this.items) {
-            if (item.status.case === "uploading") {
-                this.removeUpload(item.id!!);
+            if (item.folderId === folderId) item.controller.abort();
+        }
+        this.items = this.items.filter((i) => i.folderId !== folderId);
+        this.#schedule();
+    }
+
+    #fail(item: UploadItem, failure: UploadFailure) {
+        item.status = {
+            case: "error",
+            error: failure.message,
+            canRetry: failure.canRetry,
+        };
+    }
+
+    #checkLimits(item: UploadItem): UploadFailure | null {
+        const problem = fileProblem(item.file);
+        if (problem) return new UploadFailure(problem, false);
+
+        const limits = limitsStore.data;
+        const usage = activeFolder.usage;
+        if (!limits || !usage || activeFolder.id?.value !== item.folderId) {
+            return null;
+        }
+
+        const pending = this.items.filter(
+            (i) => i.folderId === item.folderId && i.isActive
+        );
+        const bytes = pending.reduce((sum, i) => sum + i.file.size, 0);
+
+        if (
+            usage.files + pending.length >= limits.maxFilesPerFolder ||
+            usage.bytes + bytes + item.file.size > limits.maxFolderSize
+        ) {
+            return new UploadFailure(m["upload.errors.folder-full"](), true);
+        }
+
+        return null;
+    }
+
+    #schedule() {
+        const running = this.items.filter(
+            (i) => i.isActive && i.status.case !== "queued"
+        ).length;
+
+        this.items
+            .filter((i) => i.status.case === "queued")
+            .slice(0, Math.max(0, MAX_PARALLEL_UPLOADS - running))
+            .forEach((item) => {
+                item.status = { case: "uploading" };
+                this.#run(item).finally(() => this.#schedule());
+            });
+
+        if (this.isActive) {
+            this.#startSpeedMeter();
+        } else {
+            this.#stopSpeedMeter();
+            // Finished files count towards the total only while others run.
+            this.items = this.items.filter(
+                (i) => i.status.case !== "completed"
+            );
+        }
+    }
+
+    async #run(item: UploadItem) {
+        const { signal } = item.controller;
+
+        for (let attempt = 0; ; attempt++) {
+            try {
+                const file =
+                    (await this.#findUnconfirmed(item, signal)) ??
+                    (await this.#upload(item, signal));
+
+                await this.#verifySize(item, file);
+
+                if (signal.aborted) return;
+
+                item.status = { case: "completed" };
+                this.#listeners.forEach((notify) =>
+                    notify(item.folderId, file)
+                );
+                return;
+            } catch (error) {
+                if (signal.aborted) return;
+
+                console.error("Upload failed:", error);
+                const failure = toFailure(error);
+
+                if (!failure.isTransient || attempt >= RETRY_DELAYS_MS.length) {
+                    this.#fail(item, failure);
+                    return;
+                }
+
+                item.status = { case: "retrying" };
+                await waitForRetry(RETRY_DELAYS_MS[attempt], signal);
+                if (signal.aborted) return;
             }
         }
     }
 
-    async #uploadFile(
+    /**
+     * If the connection broke while the last chunk was being confirmed, the
+     * file may be stored already. Sending it again would duplicate it.
+     */
+    async #findUnconfirmed(
         item: UploadItem,
-        key: CryptoKey,
-        ownedFolderRef: OwnedFolderRef
-    ) {
-        const controller = new AbortController();
+        signal: AbortSignal
+    ): Promise<FileView | null> {
+        if (!item.unconfirmedIv) return null;
 
-        item.status = {
-            case: "uploading",
-            controller,
-            progress: 0,
+        const { files } = await fileClient.listFiles(
+            create(ListFilesRequestSchema, { folder: item.folder.folderId }),
+            { signal }
+        );
+        const found = files.find(
+            (f) => f.metadata?.value?.meta?.iv === item.unconfirmedIv
+        );
+
+        item.unconfirmedIv = null;
+        return found ?? null;
+    }
+
+    /**
+     * Browsers silently resend a request when a reused connection breaks, so
+     * the server can store a chunk twice. Such a file cannot be decrypted.
+     */
+    async #verifySize(item: UploadItem, file: FileView) {
+        if (Number(file.size) === item.file.size) return;
+
+        await fileClient.delete(
+            create(DeleteRequestSchema, {
+                folder: item.folder,
+                fileId: file.id,
+            })
+        );
+        throw new Error(
+            `The server stored ${file.size} of ${item.file.size} bytes`
+        );
+    }
+
+    async #upload(item: UploadItem, signal: AbortSignal): Promise<FileView> {
+        const { file, key } = item;
+        let confirmedBytes = 0;
+        let chunkLength = 0;
+        let isLast = false;
+
+        const setSent = (bytes: number) => {
+            this.#transferred += Math.max(0, bytes - item.sentBytes);
+            item.sentBytes = bytes;
         };
 
-        const signal = controller.signal;
+        const client = createUploadClient((fraction) => {
+            if (signal.aborted) return;
 
-        try {
-            const encryptedFileMeta = await encryptBlob(
-                key,
-                new TextEncoder().encode(
-                    JSON.stringify({
-                        path: item.file!!.name,
-                        type: item.file!!.type,
-                    })
-                )
+            setSent(confirmedBytes + Math.floor(chunkLength * fraction));
+            if (isLast && fraction >= 1) item.status = { case: "finishing" };
+        });
+
+        item.sentBytes = 0;
+        item.status = { case: "uploading" };
+
+        const metadata = await encryptBlob(
+            key,
+            new TextEncoder().encode(
+                JSON.stringify({ path: file.name, type: file.type })
+            )
+        );
+
+        const { uploadId, chunkSize } = await client.initiateUpload(
+            create(InitiateUploadRequestSchema, {
+                metadata: create(FileMetadataSchema, { value: metadata }),
+                folder: item.folder,
+            }),
+            { signal }
+        );
+
+        if (!(chunkSize > 0)) {
+            throw new Error(`Invalid chunk size: ${chunkSize}`);
+        }
+
+        const encryptor = new ChunkEncryptor(await exportKeyToArray(key));
+
+        while (true) {
+            const chunk = new Uint8Array(
+                await file
+                    .slice(confirmedBytes, confirmedBytes + chunkSize)
+                    .arrayBuffer()
             );
+            isLast = confirmedBytes + chunk.length >= file.size;
 
-            const useInitUpload = useGrpc(
-                fileClient.initiateUpload.bind(fileClient)
-            );
+            const chunkData = encryptor.encrypt(chunk);
+            const vault = isLast ? encryptor.finish() : undefined;
 
-            const initResponse = await useInitUpload.call(
-                create(InitiateUploadRequestSchema, {
-                    metadata: create(FileMetadataSchema, {
-                        value: encryptedFileMeta,
-                    }),
-                    folder: ownedFolderRef,
+            chunkLength = chunk.length;
+            if (isLast) item.unconfirmedIv = metadata.meta!!.iv;
+
+            const { result } = await client.uploadChunk(
+                create(UploadChunkRequestSchema, {
+                    uploadId,
+                    chunkData,
+                    vault,
                 }),
                 { signal }
             );
 
-            if (!initResponse) {
-                item.status = {
-                    case: "error",
-                    error:
-                        useInitUpload.error?.message ||
-                        "Upload initiated failed",
-                };
+            confirmedBytes += chunk.length;
+            chunkLength = 0;
+            setSent(confirmedBytes);
 
-                return;
-            }
-
-            const { uploadId, chunkSize: rawChunkSize } = initResponse;
-            const chunkSize = Number(rawChunkSize);
-
-            if (!chunkSize || chunkSize <= 0) {
-                throw new Error(`Invalid chunkSize received: ${rawChunkSize}`);
-            }
-
-            const keyArray = await exportKeyToArray(key);
-
-            const rawCtrH = ctr(keyArray, new Uint8Array(16));
-            const hKey = rawCtrH.encrypt(new Uint8Array(16));
-
-            const iv = window.crypto.getRandomValues(new Uint8Array(12));
-            const j0 = new Uint8Array(16);
-            j0.set(iv, 0);
-            j0[15] = 1;
-
-            const rawCtrMask = ctr(keyArray, j0);
-            const tagMask = rawCtrMask.encrypt(new Uint8Array(16));
-
-            const initialCounter = new Uint8Array(16);
-            initialCounter.set(iv, 0);
-            initialCounter[15] = 2;
-
-            const currentCounter = new Uint8Array(initialCounter);
-
-            const hasher = ghash.create(hKey);
-
-            const totalSize = item.file!!.size;
-            let uploadedBytes = 0;
-            let offset = 0;
-            let chunkIndex = 0;
-
-            const useUploadChunk = useGrpc(
-                fileClient.uploadChunk.bind(fileClient)
-            );
-
-            function addBlocksToCounter(counter: Uint8Array, blocks: number) {
-                const view = new DataView(
-                    counter.buffer,
-                    counter.byteOffset,
-                    counter.byteLength
-                );
-                const high = view.getUint32(8, false);
-                const low = view.getUint32(12, false);
-
-                const totalLow = low + blocks;
-                const carry = Math.floor(totalLow / 0x100000000);
-                view.setUint32(12, totalLow >>> 0, false);
-
-                if (carry > 0) {
-                    const totalHigh = high + carry;
-                    view.setUint32(8, totalHigh >>> 0, false);
+            if (isLast) {
+                if (result.case !== "file") {
+                    throw new Error("The server did not return the file");
                 }
-            }
-
-            while (offset < totalSize) {
-                if (signal.aborted)
-                    throw new DOMException("Aborted", "AbortError");
-
-                const currentChunkSize = Math.min(
-                    chunkSize,
-                    totalSize - offset
-                );
-
-                const chunkBlob = item.file!!.slice(
-                    offset,
-                    offset + currentChunkSize
-                );
-                const rawChunk = new Uint8Array(await chunkBlob.arrayBuffer());
-
-                offset += currentChunkSize;
-                const isLastChunk = offset >= totalSize;
-
-                const cipher = ctr(keyArray, currentCounter);
-                const encryptedChunkData = cipher.encrypt(rawChunk);
-
-                const blocksUsed = Math.ceil(rawChunk.length / 16);
-                addBlocksToCounter(currentCounter, blocksUsed);
-
-                hasher.update(encryptedChunkData);
-
-                uploadedBytes += rawChunk.length;
-
-                item.status.progress = Math.min(
-                    Math.round((uploadedBytes / totalSize) * 100),
-                    99
-                );
-
-                if (!isLastChunk) {
-                    await useUploadChunk.call(
-                        create(UploadChunkRequestSchema, {
-                            uploadId,
-                            chunkData: encryptedChunkData,
-                        }),
-                        { signal }
-                    );
-                } else {
-                    const lenBlock = new Uint8Array(16);
-                    const view = new DataView(lenBlock.buffer);
-
-                    const bitLen = BigInt(uploadedBytes) * 8n;
-                    view.setBigUint64(8, bitLen, false);
-
-                    hasher.update(lenBlock);
-                    const ghashResult = hasher.digest();
-
-                    const tag = new Uint8Array(16);
-                    for (let i = 0; i < 16; i++) {
-                        tag[i] = ghashResult[i] ^ tagMask[i];
-                    }
-
-                    const vault = create(EncryptedVaultSchema, {
-                        iv: bufferToBase64(iv),
-                        tag: bufferToBase64(tag),
-                        version: create(VersionSchema, { value: 1 }),
-                        algo: create(AlgorithmSchema, { value: "aes-256-gcm" }),
-                    });
-
-                    await useUploadChunk.call(
-                        create(UploadChunkRequestSchema, {
-                            uploadId,
-                            chunkData: encryptedChunkData,
-                            vault: vault,
-                        }),
-                        { signal }
-                    );
-                }
-
-                if (useUploadChunk.error) {
-                    console.error(
-                        `[Upload] Error on chunk #${chunkIndex}:`,
-                        useUploadChunk.error
-                    );
-                    item.status = {
-                        case: "error",
-                        error: useUploadChunk.error.message,
-                    };
-                    return;
-                }
-
-                chunkIndex++;
-            }
-
-            if (useUploadChunk.data?.result.case !== "file") {
-                item.status = {
-                    case: "error",
-                    error: "Server didnt return file",
-                };
-
-                return;
-            }
-
-            item.status = {
-                case: "completed",
-                file: useUploadChunk.data?.result?.value!!,
-            };
-            console.log("[Upload] 14. Upload completed successfully");
-        } catch (error: any) {
-            console.error("[Upload] Caught error in catch block:", error);
-            if (signal.aborted || error?.name === "AbortError") {
-                item.status = { case: "canceled" };
-                console.log("Upload was canceled by signal");
-            } else {
-                item.status = {
-                    case: "error",
-                    error: error?.message || error || "Unknown upload error",
-                };
+                item.unconfirmedIv = null;
+                return result.value;
             }
         }
+    }
+
+    #startSpeedMeter() {
+        if (this.#speedTimer) return;
+
+        const samples = [this.#transferred];
+        this.#speedTimer = setInterval(() => {
+            samples.push(this.#transferred);
+            if (samples.length > SPEED_WINDOW_SAMPLES + 1) samples.shift();
+
+            const seconds = ((samples.length - 1) * SPEED_SAMPLE_MS) / 1000;
+            this.speed = (samples[samples.length - 1] - samples[0]) / seconds;
+        }, SPEED_SAMPLE_MS);
+    }
+
+    #stopSpeedMeter() {
+        if (this.#speedTimer) clearInterval(this.#speedTimer);
+        this.#speedTimer = null;
+        this.speed = 0;
     }
 }
 
