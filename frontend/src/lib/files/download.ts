@@ -1,11 +1,9 @@
-import { decryptBlob } from "$lib/crypt";
+import { exportKeyToArray } from "$lib/crypt";
+import { ChunkDecryptor } from "$lib/files/gcm";
 import { fileClient } from "$lib/grpc";
 import type { FileId, FolderId } from "$lib/grpc/gen/folder/v1/common_pb";
-import {
-    EncryptedBlobsSchema,
-    type EncryptedVault,
-} from "$lib/grpc/gen/folder/v1/encryption_pb";
 import { DownloadRequestSchema } from "$lib/grpc/gen/folder/v1/files_pb";
+import * as m from "$lib/paraglide/messages";
 import { create } from "@bufbuild/protobuf";
 
 export interface Metadata {
@@ -20,6 +18,9 @@ export interface DecryptedFileView {
 }
 
 export type PreviewKind = "image" | "video" | "audio" | "text";
+
+/** How much is decrypted at once. Must be a multiple of 16. */
+const CHUNK_BYTES = 1024 * 1024;
 
 const MAX_TEXT_PREVIEW_BYTES = 1024 * 1024;
 
@@ -54,47 +55,78 @@ export function previewKind(file: DecryptedFileView): PreviewKind | null {
     return null;
 }
 
-/** Downloads and decrypts a file. `onProgress` receives 0 to 100. */
+/**
+ * Downloads a file and decrypts it on the way. Decrypted pieces go into blobs,
+ * which the browser can keep on disk, so the page never holds the whole file.
+ *
+ * The result is returned only after the authentication tag has been checked.
+ * `onProgress` receives 0 to 100.
+ */
 export async function fetchFile(
     file: DecryptedFileView,
     folder: FolderId,
     key: CryptoKey,
     onProgress: (percent: number) => void,
     signal: AbortSignal
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<Blob> {
     const totalSize = Number(file.size);
-    const encrypted = new Uint8Array(totalSize);
-    let vault: EncryptedVault | undefined;
+    const rawKey = await exportKeyToArray(key);
+
+    const blobs: Blob[] = [];
+    const chunk = new Uint8Array(CHUNK_BYTES);
+    let chunkLength = 0;
+
+    let decryptor: ChunkDecryptor | undefined;
     let received = 0;
 
-    for await (const chunk of fileClient.download(
+    async function flush() {
+        const encrypted = chunk.subarray(0, chunkLength);
+        blobs.push(new Blob([await decryptor!!.decrypt(encrypted)]));
+        chunkLength = 0;
+    }
+
+    for await (const { vault, blob } of fileClient.download(
         create(DownloadRequestSchema, { file: file.id, folder }),
         { signal }
     )) {
-        vault ??= chunk.vault;
-
-        const part = chunk.blob?.part;
-        if (part) {
-            encrypted.set(part, received);
-            received += part.length;
-            onProgress(Math.floor((received / totalSize) * 100));
+        if (!decryptor) {
+            if (!vault) throw new Error(m["crypto.errors.decrypt"]());
+            decryptor = new ChunkDecryptor(rawKey, vault);
         }
+
+        // Parts arrive in any size, but only whole chunks can be decrypted.
+        let part = blob?.part ?? new Uint8Array(0);
+        received += part.length;
+
+        while (part.length > 0) {
+            const taken = part.subarray(0, CHUNK_BYTES - chunkLength);
+            chunk.set(taken, chunkLength);
+            chunkLength += taken.length;
+            part = part.subarray(taken.length);
+
+            if (chunkLength === CHUNK_BYTES) await flush();
+        }
+
+        onProgress(Math.min(100, Math.floor((received / totalSize) * 100)));
     }
 
-    if (received !== totalSize) {
+    if (!decryptor || received !== totalSize) {
         throw new Error(`Received ${received} of ${totalSize} bytes`);
     }
 
-    return new Uint8Array(
-        await decryptBlob(
-            key,
-            create(EncryptedBlobsSchema, { meta: vault, data: encrypted })
-        )
-    );
+    await flush();
+    try {
+        decryptor.finish();
+    } catch (error) {
+        console.error("Failed to decrypt file:", error);
+        throw new Error(m["crypto.errors.decrypt"]());
+    }
+
+    return new Blob(blobs);
 }
 
-export function saveFile(name: string, data: Uint8Array<ArrayBuffer>) {
-    const url = URL.createObjectURL(new Blob([data]));
+export function saveFile(name: string, data: Blob) {
+    const url = URL.createObjectURL(data);
 
     const a = document.createElement("a");
     a.href = url;

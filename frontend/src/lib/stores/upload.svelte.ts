@@ -1,5 +1,5 @@
 import { encryptBlob, exportKeyToArray } from "$lib/crypt";
-import { ChunkEncryptor } from "$lib/files/encryptor";
+import { ChunkEncryptor } from "$lib/files/gcm";
 import { createUploadClient, fileClient } from "$lib/grpc";
 import { streamUpload, supportsStreamUpload } from "$lib/grpc/streamUpload";
 import type { OwnedFolderRef } from "$lib/grpc/gen/folder/v1/common_pb";
@@ -446,7 +446,7 @@ class UploadStore {
                     const part = file.slice(at, at + STREAM_PART_BYTES);
                     yield {
                         case: "data" as const,
-                        value: encryptor.encrypt(
+                        value: await encryptor.encrypt(
                             new Uint8Array(await part.arrayBuffer())
                         ),
                     };
@@ -509,7 +509,7 @@ class UploadStore {
             );
             isLast = confirmedBytes + chunk.length >= file.size;
 
-            const chunkData = encryptor.encrypt(chunk);
+            const chunkData = await encryptor.encrypt(chunk);
             const vault = isLast ? encryptor.finish() : undefined;
 
             chunkLength = chunk.length;

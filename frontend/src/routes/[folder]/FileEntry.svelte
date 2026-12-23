@@ -33,20 +33,20 @@
         onFetch: (
             onProgress: (percent: number) => void,
             signal: AbortSignal
-        ) => Promise<Uint8Array<ArrayBuffer>>;
+        ) => Promise<Blob>;
     } = $props();
 
     let progress = $state(0);
     let error = $state<string | null>(null);
     let fetching = $state.raw<AbortController | null>(null);
-    let preview = $state.raw<Uint8Array<ArrayBuffer> | null>(null);
+    let preview = $state.raw<Blob | null>(null);
 
     const kind = $derived(previewKind(file));
     const FileIcon = $derived(getFileIcon(file.metadata.type));
 
     onDestroy(() => fetching?.abort());
 
-    async function load(use: (data: Uint8Array<ArrayBuffer>) => void) {
+    async function load(use: (data: Blob) => void) {
         if (fetching) return;
 
         const controller = new AbortController();

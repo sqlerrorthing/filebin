@@ -14,7 +14,7 @@
     }: {
         file: DecryptedFileView;
         kind: PreviewKind;
-        data: Uint8Array<ArrayBuffer>;
+        data: Blob;
         onDownload: () => void;
         onClose: () => void;
     } = $props();
@@ -22,7 +22,7 @@
     // The component is created anew for every preview, so the props are fixed.
     // svelte-ignore state_referenced_locally
     const url = URL.createObjectURL(
-        new Blob([data], { type: file.metadata.type })
+        data.slice(0, data.size, file.metadata.type)
     );
     onDestroy(() => URL.revokeObjectURL(url));
 </script>
@@ -69,11 +69,11 @@
         {:else if kind === "audio"}
             <audio src={url} controls class="w-full max-w-md"></audio>
         {:else}
-            <pre
-                class="bg-card h-full w-full overflow-auto p-3 text-sm
-                    wrap-anywhere whitespace-pre-wrap">{new TextDecoder().decode(
-                    data
-                )}</pre>
+            {#await data.text() then text}
+                <pre
+                    class="bg-card h-full w-full overflow-auto p-3 text-sm
+                        wrap-anywhere whitespace-pre-wrap">{text}</pre>
+            {/await}
         {/if}
     </div>
 </div>
