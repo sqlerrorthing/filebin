@@ -20,7 +20,7 @@ export interface DecryptedFileView {
 export type PreviewKind = "image" | "video" | "audio" | "text";
 
 /** How much is decrypted at once. Must be a multiple of 16. */
-const CHUNK_BYTES = 1024 * 1024;
+const CHUNK_BYTES = 5 * 1024 * 1024;
 
 const MAX_TEXT_PREVIEW_BYTES = 1024 * 1024;
 
