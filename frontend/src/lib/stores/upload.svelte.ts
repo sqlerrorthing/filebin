@@ -1,5 +1,6 @@
 import { encryptBlob, exportKeyToArray } from "$lib/crypt";
 import { ChunkEncryptor } from "$lib/files/gcm";
+import type { UploadSource } from "$lib/files/sources";
 import { createUploadClient, fileClient } from "$lib/grpc";
 import { streamUpload, supportsStreamUpload } from "$lib/grpc/streamUpload";
 import type { OwnedFolderRef } from "$lib/grpc/gen/folder/v1/common_pb";
@@ -114,6 +115,39 @@ export function fileProblem(file: File): string | null {
     return null;
 }
 
+/**
+ * Why a directory does not fit, or null if it does. A directory is checked as
+ * a whole, so that it is not cut off in the middle.
+ */
+export function directoryProblem(
+    sources: UploadSource[],
+    /** Files and bytes that the folder holds or is about to receive. */
+    used: { files: number; bytes: number }
+): string | null {
+    const limits = limitsStore.data;
+    if (!limits) return null;
+
+    const valid = sources.filter(({ file }) => fileProblem(file) === null);
+    const bytes = valid.reduce((sum, { file }) => sum + file.size, 0);
+    const freeFiles = Math.max(0, limits.maxFilesPerFolder - used.files);
+    const freeBytes = Math.max(0, Number(limits.maxFolderSize) - used.bytes);
+
+    if (valid.length > freeFiles) {
+        return m["upload.errors.directory-too-many"]({
+            count: valid.length,
+            free: freeFiles,
+        });
+    }
+    if (bytes > freeBytes) {
+        return m["upload.errors.directory-too-large"]({
+            size: formatBytes(bytes, 1),
+            free: formatBytes(freeBytes, 1),
+        });
+    }
+
+    return null;
+}
+
 /** Waits before a retry, and for the network when the device is offline. */
 async function waitForRetry(delay: number, signal: AbortSignal) {
     await new Promise<void>((resolve) => {
@@ -154,6 +188,8 @@ export class UploadItem {
 
     constructor(
         readonly file: File,
+        /** The name of the file, with its directories if it has any. */
+        readonly path: string,
         readonly key: CryptoKey,
         readonly folder: OwnedFolderRef
     ) {}
@@ -200,12 +236,12 @@ class UploadStore {
     }
 
     addFiles(
-        files: FileList | File[],
+        sources: UploadSource[],
         key: CryptoKey,
         ownedFolderRef: OwnedFolderRef
     ) {
-        for (const file of files) {
-            const item = new UploadItem(file, key, ownedFolderRef);
+        for (const { file, path } of sources) {
+            const item = new UploadItem(file, path, key, ownedFolderRef);
             const failure = this.#checkLimits(item);
 
             if (failure) this.#fail(item, failure);
@@ -244,6 +280,17 @@ class UploadStore {
         this.#schedule();
     }
 
+    /** Files and bytes that are still on their way to the folder. */
+    pending(folderId: string): { files: number; bytes: number } {
+        const items = this.items.filter(
+            (i) => i.folderId === folderId && i.isActive
+        );
+        return {
+            files: items.length,
+            bytes: items.reduce((sum, i) => sum + i.file.size, 0),
+        };
+    }
+
     #fail(item: UploadItem, failure: UploadFailure) {
         item.status = {
             case: "error",
@@ -262,14 +309,11 @@ class UploadStore {
             return null;
         }
 
-        const pending = this.items.filter(
-            (i) => i.folderId === item.folderId && i.isActive
-        );
-        const bytes = pending.reduce((sum, i) => sum + i.file.size, 0);
+        const pending = this.pending(item.folderId);
 
         if (
-            usage.files + pending.length >= limits.maxFilesPerFolder ||
-            usage.bytes + bytes + item.file.size > limits.maxFolderSize
+            usage.files + pending.files >= limits.maxFilesPerFolder ||
+            usage.bytes + pending.bytes + item.file.size > limits.maxFolderSize
         ) {
             return new UploadFailure(m["upload.errors.folder-full"](), true);
         }
@@ -401,7 +445,7 @@ class UploadStore {
         const metadata = await encryptBlob(
             item.key,
             new TextEncoder().encode(
-                JSON.stringify({ path: item.file.name, type: item.file.type })
+                JSON.stringify({ path: item.path, type: item.file.type })
             )
         );
         const header = create(InitiateUploadRequestSchema, {
