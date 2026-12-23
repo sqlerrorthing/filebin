@@ -3,6 +3,7 @@
     import * as m from "$lib/paraglide/messages";
     import { type UploadItem, uploadStore } from "$lib/stores/upload.svelte";
     import { formatBytes, formatDuration } from "$lib/utils";
+    import { X } from "@lucide/svelte";
 
     let { uploads }: { uploads: UploadItem[] } = $props();
 
@@ -25,47 +26,34 @@
 </script>
 
 {#if active.length > 0}
-    <div class="border-muted flex w-full flex-col gap-2 border p-3">
-        <div class="flex items-baseline justify-between gap-2">
-            <span class="font-medium">{m["upload.total"]()}</span>
-            <span class="text-2xl font-bold tabular-nums">{percent}%</span>
-        </div>
-
-        <ProgressBar {percent} label={m["upload.total"]()} class="h-2.5" />
-
-        <div
-            class="text-muted-foreground flex flex-wrap justify-between gap-x-3
-                text-sm tabular-nums"
-        >
-            <span>
+    <div class="flex w-full flex-col gap-1 text-sm">
+        <div class="flex items-center gap-2">
+            <span class="font-medium tabular-nums">{percent}%</span>
+            <span
+                class="text-muted-foreground min-w-0 flex-1 truncate
+                    tabular-nums"
+            >
                 {m["files.size-counter"]({
                     used: formatBytes(sentBytes, 1),
                     max: formatBytes(totalBytes, 1),
                 })}
-            </span>
-            {#if uploadStore.speed > 0}
-                <span>{formatBytes(uploadStore.speed, 1)}/s</span>
-                <span>
-                    {m["upload.time-left"]({
+                {#if uploadStore.speed > 0}
+                    · {m["upload.time-left"]({
                         time: formatDuration(
                             (totalBytes - sentBytes) / uploadStore.speed
                         ),
                     })}
-                </span>
-            {/if}
-        </div>
-
-        <div class="flex items-center justify-between gap-2 text-sm">
-            <span class="text-muted-foreground">
-                {m["upload.files-left"]({ count: active.length })}
+                {/if}
             </span>
             <button
-                class="hover:bg-muted cursor-pointer px-2 py-1"
+                class="hover:bg-muted cursor-pointer p-2"
                 onclick={() => active.forEach((u) => uploadStore.remove(u))}
+                title={m["upload.cancel-all"]()}
             >
-                {m["upload.cancel-all"]()}
+                <X class="h-4 w-4" />
             </button>
         </div>
+        <ProgressBar {percent} label={m["upload.total"]()} class="h-1" />
     </div>
 {/if}
 
