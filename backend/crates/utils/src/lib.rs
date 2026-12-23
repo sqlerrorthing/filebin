@@ -1,2 +1,1 @@
-pub mod rabbitmq;
-pub mod stream;
+pub mod events;

@@ -1,7 +1,6 @@
 pub mod basic;
 
 use bytes::Bytes;
-use domain::models;
 use domain::models::{encrypted_blobs, encrypted_vault, files, folders};
 use futures::Stream;
 use serde::Serialize;
@@ -93,7 +92,7 @@ pub trait UploadService {
     async fn consume_chunk(
         &self,
         upload_id: Self::UploadId,
-        data_meta: Option<models::encrypted_vault::Model>,
+        data_meta: Option<encrypted_vault::Model>,
         bytes: Bytes,
     ) -> ControlFlow<files::Model>;
 }

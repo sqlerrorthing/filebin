@@ -4,10 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+service.path = "../service"
 uuid.workspace = true
-pin-project.workspace = true
 futures.workspace = true
-derive-new.workspace = true
 serde.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true
@@ -15,6 +14,5 @@ async-trait.workspace = true
 postcard.workspace = true
 amqprs.workspace = true
 tracing.workspace = true
-tokio-util.workspace = true
 tokio-stream.workspace = true
 derivative.workspace = true

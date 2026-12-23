@@ -4,8 +4,9 @@ use crate::schema::api::folder::v1::{
     CreateFolderRequest, DeleteFolderRequest, Folder, FolderUpdate, GetFolderRequest,
     LimitsResponse, OwnedFolder, RenameRequest, UpdatesRequest,
 };
-use crate::schema::{BoolExt, ServiceErrorExt, ServiceResultExt, SplitBusinessResultExt};
-use crate::v1::dto::prost_duration_to_std_duration;
+use crate::schema::{OptionExt, ResultExt, ServiceResultExt};
+use crate::v1::dto::to_std_duration;
+use crate::v1::{find_folder, find_owned_folder};
 use async_trait::async_trait;
 use auth::service::TokenService;
 use derive_new::new;
@@ -19,7 +20,6 @@ use tonic::{Request, Response, Status};
 use updates::service::UpdatesService;
 
 #[derive(new)]
-#[allow(clippy::redundant_field_names)]
 pub struct BasicGrpcFolderService<FS, TS, US> {
     folders_service: FS,
     token_service: TS,
@@ -46,7 +46,7 @@ where
                 models::folders::FolderName::new(folder_name),
                 payload
                     .expires
-                    .map(prost_duration_to_std_duration)
+                    .map(to_std_duration)
                     .transpose()
                     .ok_or_invalid_argument("invalid expiration")?,
             )
@@ -76,14 +76,8 @@ where
         &self,
         request: Request<GetFolderRequest>,
     ) -> Result<Response<Folder>, Status> {
-        let id: models::folders::PublicId = request.into_inner().id.try_into()?;
-
-        let folder = self
-            .folders_service
-            .find_folder_by_public_id(id)
-            .await
-            .ok_or_internal()?
-            .ok_or_not_found("folder not found")?;
+        let id = request.into_inner().id.try_into()?;
+        let folder = find_folder(&self.folders_service, id).await?;
 
         Ok(Response::new(folder.into()))
     }
@@ -92,25 +86,12 @@ where
         &self,
         request: Request<DeleteFolderRequest>,
     ) -> Result<Response<Empty>, Status> {
-        let payload = request.into_inner();
-        let id: models::folders::PublicId = payload.owned_folder.folder_id.try_into()?;
-        let token = payload.owned_folder.token.value;
-
-        if !self
-            .token_service
-            .is_token_valid_for_folder(&id, token)
-            .await
-            .ok_or_internal()?
-        {
-            return Err(Status::unauthenticated("invalid token"));
-        }
-
-        let folder = self
-            .folders_service
-            .find_folder_by_public_id(id)
-            .await
-            .ok_or_internal()?
-            .ok_or_not_found("folder not found")?;
+        let folder = find_owned_folder(
+            &self.folders_service,
+            &self.token_service,
+            request.into_inner().owned_folder,
+        )
+        .await?;
 
         if self
             .folders_service
@@ -134,36 +115,23 @@ where
 
     async fn rename(&self, request: Request<RenameRequest>) -> Result<Response<Empty>, Status> {
         let payload = request.into_inner();
-        let id: models::folders::PublicId = payload.owned_folder.folder_id.try_into()?;
-        let token = payload.owned_folder.token.value;
         let new_name = encrypted_blobs::Model::try_from(payload.name.value)?;
-        self.token_service
-            .is_token_valid_for_folder(&id, token)
-            .await
-            .ok_or_internal()?
-            .ok_or_unauthenticated()?;
+        let folder = find_owned_folder(
+            &self.folders_service,
+            &self.token_service,
+            payload.owned_folder,
+        )
+        .await?;
 
-        let folder = self
-            .folders_service
-            .find_folder_by_public_id(id)
-            .await
-            .ok_or_internal()?
-            .ok_or_not_found("folder not found")?;
-
-        let result = self
-            .folders_service
+        self.folders_service
             .rename_folder(folder.id, models::folders::FolderName::new(new_name))
             .await
             .split_business()?
-            .transpose()
-            .ok_or_not_found("folder not found")?;
-
-        if let Err(e) = result {
-            return Err(match e {
+            .map_err(|e| match e {
                 RenameFolderError::Empty => Status::invalid_argument("name is empty"),
                 RenameFolderError::TooLong => Status::invalid_argument("name is too long"),
-            });
-        }
+            })?
+            .ok_or_not_found("folder")?;
 
         Ok(Response::new(Empty {}))
     }
@@ -174,20 +142,15 @@ where
         &self,
         request: Request<UpdatesRequest>,
     ) -> Result<Response<Self::UpdatesStream>, Status> {
-        let folder_id: models::folders::PublicId = request.into_inner().id.try_into()?;
-        let folder = self
-            .folders_service
-            .find_folder_by_public_id(folder_id)
-            .await
-            .ok_or_internal()?
-            .ok_or_not_found("folder not found")?;
+        let id = request.into_inner().id.try_into()?;
+        let folder = find_folder(&self.folders_service, id).await?;
 
         let stream = self
             .updates_service
             .subscribe_folder(folder.id)
             .map(|update| {
                 Ok(FolderUpdate {
-                    update: Some((&update.kind).into()),
+                    update: Some(update.kind.into()),
                 })
             });
 

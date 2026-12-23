@@ -414,12 +414,9 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "domain",
- "hmac 0.13.0",
  "jsonwebtoken",
- "secrecy",
  "serde",
  "service",
- "sha2 0.11.0",
  "thiserror",
 ]
 
@@ -1063,7 +1060,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
- "zeroize",
 ]
 
 [[package]]
@@ -1169,7 +1165,6 @@ name = "cache"
 version = "0.1.0"
 dependencies = [
  "derive-new",
- "derive_builder",
  "parking_lot",
  "postcard",
  "serde",
@@ -1575,7 +1570,6 @@ dependencies = [
  "ident_case",
  "proc-macro2",
  "quote",
- "strsim",
  "syn 2.0.119",
 ]
 
@@ -1717,37 +1711,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derive_builder"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
-dependencies = [
- "derive_builder_macro",
-]
-
-[[package]]
-name = "derive_builder_core"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
-dependencies = [
- "darling 0.20.11",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "derive_builder_macro"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
-dependencies = [
- "derive_builder_core",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1792,7 +1755,6 @@ dependencies = [
  "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
- "zeroize",
 ]
 
 [[package]]
@@ -1814,30 +1776,13 @@ dependencies = [
  "bytes",
  "chrono",
  "derive_more",
- "domain_macros",
  "nutype",
  "sea-orm",
  "serde",
  "serde_json",
  "serde_with",
- "strum",
- "strum_macros",
- "thiserror",
  "tinystr",
  "uuid",
-]
-
-[[package]]
-name = "domain_macros"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "derive-new",
- "heck 0.5.0",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 3.0.5",
 ]
 
 [[package]]
@@ -2015,7 +1960,6 @@ name = "files"
 version = "0.1.0"
 dependencies = [
  "aws-sdk-s3",
- "aws-smithy-async",
  "aws-smithy-types",
  "byte-unit",
  "bytes",
@@ -2025,14 +1969,11 @@ dependencies = [
  "futures-core",
  "futures-util",
  "id-generator",
- "parking_lot",
  "sea-orm",
  "serde",
  "service",
  "storage",
  "thiserror",
- "tokio",
- "tokio-util",
  "tracing",
  "updates",
 ]
@@ -2313,10 +2254,8 @@ dependencies = [
  "humantime-serde",
  "id-generator",
  "migration",
- "pastey",
  "pbjson-types",
  "prost",
- "prost-types",
  "sea-orm",
  "sea-orm-migration",
  "secrecy",
@@ -2327,7 +2266,6 @@ dependencies = [
  "thiserror",
  "tinystr",
  "tokio",
- "tokio-util",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
@@ -2337,6 +2275,7 @@ dependencies = [
  "tracing-subscriber",
  "updates",
  "upload",
+ "utils",
  "wildmatch",
 ]
 
@@ -3446,12 +3385,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pastey"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
-
-[[package]]
 name = "pathdiff"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4538,10 +4471,7 @@ dependencies = [
 name = "service"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "auto_impl",
- "derive-new",
- "futures",
  "service_macros",
  "thiserror",
 ]
@@ -4550,10 +4480,6 @@ dependencies = [
 name = "service_macros"
 version = "0.1.0"
 dependencies = [
- "bitflags 2.13.2",
- "derive-new",
- "proc-macro-crate",
- "proc-macro2",
  "quote",
  "syn 3.0.5",
 ]
@@ -4615,27 +4541,19 @@ dependencies = [
 name = "share"
 version = "0.1.0"
 dependencies = [
- "amqprs",
  "bytes",
- "derivative",
  "derive-new",
  "domain",
  "folders",
  "futures",
  "nutype",
- "parking_lot",
- "pin-project",
- "postcard",
  "rand 0.10.2",
  "serde",
  "service",
  "storage",
  "thiserror",
  "tokio",
- "tokio-stream",
  "tokio-util",
- "tracing",
- "updates",
  "utils",
  "uuid",
 ]
@@ -4980,18 +4898,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
 
 [[package]]
-name = "strum_macros"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
-dependencies = [
- "heck 0.5.0",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5227,7 +5133,6 @@ checksum = "494815d09bf52b5548659851081238f0ca39ff638363907596da739561c62c52"
 dependencies = [
  "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",
@@ -5541,21 +5446,10 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "updates"
 version = "0.1.0"
 dependencies = [
- "amqprs",
- "derivative",
  "derive-new",
  "domain",
- "futures",
- "parking_lot",
- "pastey",
- "pin-project",
- "postcard",
  "serde",
  "service",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tracing",
  "utils",
 ]
 
@@ -5564,11 +5458,8 @@ name = "upload"
 version = "0.1.0"
 dependencies = [
  "auth",
- "byte-unit",
  "bytes",
  "derive-new",
- "derive_builder",
- "derive_more",
  "domain",
  "files",
  "folders",
@@ -5578,7 +5469,6 @@ dependencies = [
  "service",
  "storage",
  "thiserror",
- "tokio",
  "tracing",
  "updates",
  "uuid",
@@ -5637,15 +5527,13 @@ dependencies = [
  "amqprs",
  "async-trait",
  "derivative",
- "derive-new",
  "futures",
  "parking_lot",
- "pin-project",
  "postcard",
  "serde",
+ "service",
  "tokio",
  "tokio-stream",
- "tokio-util",
  "tracing",
  "uuid",
 ]

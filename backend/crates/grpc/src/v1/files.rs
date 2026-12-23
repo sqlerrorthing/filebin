@@ -4,8 +4,8 @@ use crate::schema::api::folder::v1::{
     InitiateUploadResponse, ListFilesRequest, ListFilesResponse, UploadChunkRequest,
     UploadChunkResponse, UploadRequest, upload_chunk_response, upload_request,
 };
-use crate::schema::{BoolExt, IntoInternal, ServiceErrorExt, ServiceResultExt};
-use crate::v1::dto::FromStrExt;
+use crate::schema::{OptionExt, ResultExt, ServiceResultExt, internal};
+use crate::v1::{find_folder, find_owned_folder};
 use async_trait::async_trait;
 use auth::service::TokenService;
 use derive_new::new;
@@ -20,7 +20,6 @@ use tonic::{Request, Response, Status, Streaming};
 use upload::service::{InitiateUploadError, StreamUploadFileError, UploadPart, UploadService};
 
 #[derive(Debug, Clone, new)]
-#[allow(clippy::redundant_field_names)]
 pub struct BasicGrpcFilesService<FilesS, FoldersS, DS, US, TS> {
     files_service: FilesS,
     folders_service: FoldersS,
@@ -51,15 +50,8 @@ where
         &self,
         request: Request<ListFilesRequest>,
     ) -> Result<Response<ListFilesResponse>, Status> {
-        let payload = request.into_inner();
-        let folder: models::folders::PublicId = payload.folder.try_into()?;
-
-        let folder = self
-            .folders_service
-            .find_folder_by_public_id(folder)
-            .await
-            .ok_or_internal()?
-            .ok_or_not_found(None::<&str>)?;
+        let id = request.into_inner().folder.try_into()?;
+        let folder = find_folder(&self.folders_service, id).await?;
 
         let files = self
             .files_service
@@ -87,44 +79,29 @@ where
             .download_file_stream_by_public_ids(folder_id, file_id)
             .await
             .ok_or_internal()?
-            .ok_or_not_found(None::<&str>)?;
+            .ok_or_not_found("file")?;
 
         let mut vault = Some(file.data_meta);
 
-        Ok(Response::new(
-            stream
-                .map_err(IntoInternal::into_internal)
-                .map_ok(move |part| DownloadStream {
-                    vault: vault.take().map(Into::into),
-                    blob: Blob { part },
-                }),
-        ))
+        Ok(Response::new(stream.map_err(internal).map_ok(
+            move |part| DownloadStream {
+                vault: vault.take().map(Into::into),
+                blob: Blob { part },
+            },
+        )))
     }
 
     async fn delete(&self, request: Request<DeleteRequest>) -> Result<Response<Empty>, Status> {
         let payload = request.into_inner();
-        let folder: models::folders::PublicId = payload.folder.folder_id.try_into()?;
-        let file: models::files::PublicId = payload.file_id.try_into()?;
-        let token = payload.folder.token.value;
-
-        self.token_service
-            .is_token_valid_for_folder(&folder, token)
-            .await
-            .ok_or_internal()?
-            .ok_or_unauthenticated()?;
-
-        let folder = self
-            .folders_service
-            .find_folder_by_public_id(folder)
-            .await
-            .ok_or_internal()?
-            .ok_or_not_found("folder not found")?;
+        let file = payload.file_id.try_into()?;
+        let folder =
+            find_owned_folder(&self.folders_service, &self.token_service, payload.folder).await?;
 
         self.files_service
             .delete_file_from_folder_by_public_id(folder.id, file)
             .await
             .ok_or_internal()?
-            .ok_or_not_found("file not found")?;
+            .ok_or_not_found("file")?;
 
         Ok(Response::new(Empty {}))
     }
@@ -151,7 +128,7 @@ where
             }
         });
 
-        let result: Result<_, _> = self
+        let file = self
             .upload_service
             .stream_upload(
                 models::folders::PublicId::try_from(header.folder.folder_id)?,
@@ -160,14 +137,13 @@ where
                 parts,
             )
             .await
-            .ok_or_internal()?;
-
-        let file = result.map_err(|e| match e {
-            StreamUploadFileError::InitiateUpload(e) => initiate_upload_status(e),
-            StreamUploadFileError::ConsumeChunk(e) => Status::aborted(e.to_string()),
-            StreamUploadFileError::MissingVault => Status::invalid_argument(e.to_string()),
-            StreamUploadFileError::Stream(status) => status,
-        })?;
+            .split_business()?
+            .map_err(|e| match e {
+                StreamUploadFileError::InitiateUpload(e) => initiate_upload_status(e),
+                StreamUploadFileError::ConsumeChunk(e) => Status::aborted(e.to_string()),
+                StreamUploadFileError::MissingVault => Status::invalid_argument(e.to_string()),
+                StreamUploadFileError::Stream(status) => status,
+            })?;
 
         Ok(Response::new(file.into()))
     }
@@ -178,7 +154,7 @@ where
     ) -> Result<Response<InitiateUploadResponse>, Status> {
         let request = request.into_inner();
 
-        let result: Result<_, _> = self
+        let (upload_id, chunk_size) = self
             .upload_service
             .initiate_upload(
                 models::folders::PublicId::try_from(request.folder.folder_id)?,
@@ -186,9 +162,8 @@ where
                 encrypted_blobs::Model::try_from(request.metadata.value)?,
             )
             .await
-            .ok_or_internal()?;
-
-        let (upload_id, chunk_size) = result.map_err(initiate_upload_status)?;
+            .split_business()?
+            .map_err(initiate_upload_status)?;
 
         Ok(Response::new(InitiateUploadResponse {
             upload_id: upload_id.to_string(),
@@ -202,30 +177,26 @@ where
     ) -> Result<Response<UploadChunkResponse>, Status> {
         let request = request.into_inner();
 
-        let result: Result<_, _> = self
+        let upload_id = request
+            .upload_id
+            .parse()
+            .ok_or_invalid_argument("invalid value: upload_id")?;
+        let vault = request
+            .vault
+            .map(encrypted_vault::Model::try_from)
+            .transpose()?;
+
+        let flow = self
             .upload_service
-            .consume_chunk(
-                <US as UploadService>::UploadId::from_str_or_invalid_argument(
-                    &request.upload_id,
-                    "upload_id",
-                )?,
-                request
-                    .vault
-                    .map(encrypted_vault::Model::try_from)
-                    .transpose()?,
-                request.chunk_data,
-            )
+            .consume_chunk(upload_id, vault, request.chunk_data)
             .await
-            .ok_or_internal()?;
-
-        let flow = result.map_err(|e| Status::aborted(e.to_string()))?;
-
-        use upload_chunk_response::Result as UCRResult;
+            .split_business()?
+            .map_err(|e| Status::aborted(e.to_string()))?;
 
         Ok(Response::new(UploadChunkResponse {
             result: Some(match flow {
-                ControlFlow::Continue(_) => UCRResult::Continue(Empty {}),
-                ControlFlow::Break(file) => UCRResult::File(file.into()),
+                ControlFlow::Continue(()) => upload_chunk_response::Result::Continue(Empty {}),
+                ControlFlow::Break(file) => upload_chunk_response::Result::File(file.into()),
             }),
         }))
     }

@@ -1,57 +1,89 @@
-//! A proc macro `service` to define service trait
-
-mod args;
-mod expand;
-mod generator;
-
-use crate::args::{Args, AttrArgs};
-use crate::expand::expand;
-use crate::generator::DynGeneratorContext;
 use proc_macro::TokenStream;
-use proc_macro_crate::{FoundCrate, crate_name};
-use proc_macro2::{Ident, Span};
 use quote::quote;
-use syn::{Error, ItemTrait, parse_macro_input};
+use syn::parse::Nothing;
+use syn::{
+    Attribute, ItemTrait, Meta, Result, ReturnType, TraitItem, TraitItemFn, Type, TypeParamBound,
+    parse_macro_input, parse_quote,
+};
 
-/// This supports attrs like `?(...)` and `dynamic`.
+/// Defines a service trait, which is also implemented for `&T`, `Box<T>` and `Arc<T>`.
 ///
-/// This won't add this to trait bounds if provided
-///
+/// * The trait requires `Send + Sync + Debug + 'static`, its associated types require
+///   `Send + Sync`, and the `Error` type must also be an error
+/// * Futures of `async` methods are `Send`
 /// * Use `#[result]` to wrap return value into `Result<..., Self::Error>`
-/// * Use `#[result(Err)` where `Err` is your business error,
+/// * Use `#[result(Err)]` where `Err` is your business error,
 ///   and it will wrap it in `Result<..., ServiceError<Err, Self::Error>>`
 #[proc_macro_attribute]
 pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let crate_root = match crate_name("service") {
-        Ok(FoundCrate::Itself) => quote!(crate),
-        Ok(FoundCrate::Name(name)) => {
-            let ident = Ident::new(&name, Span::call_site());
-            quote!(::#ident)
-        }
-        Err(_) => quote!(::service),
-    };
-
-    let args = parse_macro_input!(attr as AttrArgs);
-    let args = Args {
-        requires: args.requires,
-        dynamic_dispatch: args.dynamic_dispatch,
-        service_crate_root: crate_root,
-    };
-
+    parse_macro_input!(attr as Nothing);
     let mut item = parse_macro_input!(item as ItemTrait);
-    expand(&mut item, &args);
 
-    let generated = DynGeneratorContext::new(args, item.clone())
-        .gen_dyn_impl()
-        .unwrap_or_else(Error::into_compile_error);
-
-    TokenStream::from(quote!(
-        #item
-        #generated
-    ))
+    match expand(&mut item) {
+        Ok(()) => quote!(#item).into(),
+        Err(e) => e.into_compile_error().into(),
+    }
 }
 
-#[proc_macro_attribute]
-pub fn map(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+fn expand(item: &mut ItemTrait) -> Result<()> {
+    item.attrs
+        .push(parse_quote!(#[::service::auto_impl::auto_impl(&, Box, Arc)]));
+
+    item.supertraits.extend::<[TypeParamBound; 4]>([
+        parse_quote!(Send),
+        parse_quote!(Sync),
+        parse_quote!(::core::fmt::Debug),
+        parse_quote!('static),
+    ]);
+
+    for item in &mut item.items {
+        match item {
+            TraitItem::Type(ty) => {
+                ty.bounds
+                    .extend::<[TypeParamBound; 2]>([parse_quote!(Send), parse_quote!(Sync)]);
+
+                if ty.ident == "Error" {
+                    ty.bounds.extend::<[TypeParamBound; 2]>([
+                        parse_quote!(::core::error::Error),
+                        parse_quote!('static),
+                    ]);
+                }
+            }
+            TraitItem::Fn(method) => expand_method(method)?,
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+fn expand_method(method: &mut TraitItemFn) -> Result<()> {
+    let mut output: Type = match &method.sig.output {
+        ReturnType::Default => parse_quote!(()),
+        ReturnType::Type(_, ty) => (**ty).clone(),
+    };
+
+    if let Some(attr) = take_result_attr(&mut method.attrs) {
+        let error: Type = match attr.meta {
+            Meta::Path(_) => parse_quote!(Self::Error),
+            _ => {
+                let business: Type = attr.parse_args()?;
+                parse_quote!(::service::error::ServiceError<#business, Self::Error>)
+            }
+        };
+
+        output = parse_quote!(::core::result::Result<#output, #error>);
+    }
+
+    if method.sig.asyncness.take().is_some() {
+        output = parse_quote!(impl ::core::future::Future<Output = #output> + Send);
+    }
+
+    method.sig.output = parse_quote!(-> #output);
+    Ok(())
+}
+
+fn take_result_attr(attrs: &mut Vec<Attribute>) -> Option<Attribute> {
+    let index = attrs.iter().position(|a| a.path().is_ident("result"))?;
+    Some(attrs.remove(index))
 }

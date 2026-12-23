@@ -1,16 +1,13 @@
 pub mod basic;
 
-pub use basic::sync::DynShareSyncService;
-pub use basic::sync::ShareSyncService;
-
 use bytes::Bytes;
 use domain::models::folders;
-use futures::Stream;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use service::service;
-use std::fmt::Debug;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use utils::events::{Event, EventStream};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +27,17 @@ pub enum ShareEvent {
         folder_public_id: folders::PublicId,
     },
     SessionClosed,
+}
+
+impl Event for ShareEvent {
+    type Topic = SessionId;
+
+    /// Stops the rotation of the session code
+    type State = CancellationToken;
+
+    fn is_last(&self) -> bool {
+        matches!(self, ShareEvent::SessionClosed)
+    }
 }
 
 macro_rules! keys {
@@ -93,38 +101,26 @@ pub enum JoinSessionError {
 pub enum SendKeyError {
     #[error("session not found")]
     SessionNotFound,
-    #[error("unauthorized")]
-    Unauthorized,
 }
 
-#[derive(Debug, Error)]
-pub enum CancelSessionError {
-    #[error("session not found")]
-    SessionNotFound,
-}
-
-#[service(dynamic)]
+#[service]
 pub trait ShareService {
     type Error;
-    type ShareStream: Stream<Item = ShareEvent> + 'static;
 
     #[result(InitiateSessionError)]
     async fn initiate_session(
         &self,
         folder_id: folders::PublicId,
         public_key: SenderPublicKey,
-    ) -> (SessionId, Self::ShareStream);
+    ) -> (SessionId, EventStream<ShareEvent>);
 
     #[result(JoinSessionError)]
     async fn join_session(
         &self,
         code: Code,
         public_key: ReceiverPublicKey,
-    ) -> (SessionId, Self::ShareStream);
+    ) -> (SessionId, EventStream<ShareEvent>);
 
     #[result(SendKeyError)]
     async fn send_key(&self, session_id: SessionId, folder_key: Bytes);
-
-    #[result(CancelSessionError)]
-    async fn cancel_session(&self, session_id: SessionId);
 }

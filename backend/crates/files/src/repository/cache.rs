@@ -6,12 +6,8 @@ use storage::Storage;
 
 const PREFIX: &str = "cache:files";
 
-fn key_by_id(files_id: files::Id) -> String {
-    format!("{PREFIX}:file:{files_id}")
-}
-
-fn key_by_public_id(files_id: &files::PublicId) -> String {
-    format!("{PREFIX}:file:pub:{files_id}")
+fn key_by_public_id(file_id: &files::PublicId) -> String {
+    format!("{PREFIX}:file:pub:{file_id}")
 }
 
 fn folder_files_key(folder_id: folders::Id) -> String {
@@ -24,6 +20,15 @@ fn folder_files_count_key(folder_id: folders::Id) -> String {
 
 fn folder_files_size_key(folder_id: folders::Id) -> String {
     format!("{PREFIX}:folder:size:{folder_id}")
+}
+
+/// Keys of everything that changes when files are added to the folder or deleted from it
+fn folder_keys(folder_id: folders::Id) -> [String; 3] {
+    [
+        folder_files_key(folder_id),
+        folder_files_count_key(folder_id),
+        folder_files_size_key(folder_id),
+    ]
 }
 
 impl<S, R> FilesRepository for Cache<S, R>
@@ -51,36 +56,24 @@ where
         &self,
         folder_id: folders::Id,
     ) -> Result<Vec<files::Model>, Self::Error> {
-        let result = self
+        let files = self
             .repository()
             .delete_files_from_folder(folder_id)
             .await?;
 
-        self.clear_cache_keys(result.iter().flat_map(|f| {
-            [
-                key_by_id(f.id),
-                folder_files_key(folder_id),
-                key_by_public_id(&f.public_id),
-                folder_files_count_key(folder_id),
-                folder_files_size_key(folder_id),
-            ]
-        }))
-        .await;
+        let file_keys = files.iter().map(|f| key_by_public_id(&f.public_id));
+        self.clear_cache_keys(file_keys.chain(folder_keys(folder_id)))
+            .await;
 
-        Ok(result)
+        Ok(files)
     }
 
     async fn delete_file(&self, file_id: files::Id) -> Result<Option<files::Model>, Self::Error> {
         let file = self.repository().delete_file(file_id).await?;
         if let Some(file) = &file {
-            self.clear_cache_keys([
-                key_by_id(file.id),
-                folder_files_key(file.folder_id),
-                key_by_public_id(&file.public_id),
-                folder_files_count_key(file.folder_id),
-                folder_files_size_key(file.folder_id),
-            ])
-            .await;
+            let file_key = key_by_public_id(&file.public_id);
+            self.clear_cache_keys(folder_keys(file.folder_id).into_iter().chain([file_key]))
+                .await;
         }
 
         Ok(file)
@@ -107,18 +100,9 @@ where
     }
 
     async fn new_file(&self, new_file: files::NewFile) -> Result<files::Model, Self::Error> {
-        let folder_files_key = folder_files_key(new_file.folder_id);
-        let folder_files_count_key = folder_files_count_key(new_file.folder_id);
-        let folder_files_size_key = folder_files_size_key(new_file.folder_id);
+        let file = self.repository().new_file(new_file).await?;
+        self.clear_cache_keys(folder_keys(file.folder_id)).await;
 
-        let res = self.repository().new_file(new_file).await?;
-        self.clear_cache_keys([
-            folder_files_key,
-            folder_files_count_key,
-            folder_files_size_key,
-        ])
-        .await;
-
-        Ok(res)
+        Ok(file)
     }
 }

@@ -1,60 +1,75 @@
 use bytes::Bytes;
 use domain::models::files;
 use futures_core::Stream;
-use parking_lot::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use service::service;
-use std::fmt::Debug;
-use std::ops::Deref;
 
 pub mod s3;
 
-/// Contains files prefix.
-/// Should be used with `{FILES_PREFIX}/{key}`
-pub const FILES_PREFIX: &str = "files";
+/// State of a multipart upload. It isn't bound to the storage client,
+/// so it can be saved and used by another instance
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultipartUpload {
+    pub(crate) bucket: String,
+    pub(crate) key: files::StoragePath,
+    pub(crate) upload_id: String,
+    next_part_number: i32,
+    pub(crate) parts: Vec<UploadedPart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadedPart {
+    pub(crate) part_number: i32,
+    pub(crate) e_tag: String,
+}
+
+impl MultipartUpload {
+    pub(crate) fn new(bucket: String, key: files::StoragePath, upload_id: String) -> Self {
+        Self {
+            bucket,
+            key,
+            upload_id,
+            next_part_number: 1,
+            parts: Vec::new(),
+        }
+    }
+
+    /// Reserves a number for the next part
+    pub fn take_part_number(&mut self) -> i32 {
+        let number = self.next_part_number;
+        self.next_part_number += 1;
+        number
+    }
+
+    pub fn add_part(&mut self, part: UploadedPart) {
+        self.parts.push(part);
+    }
+}
 
 #[service]
 pub trait FilesStorage {
     type Error;
 
-    type MultipartUploadHandle: MultipartUploadHandle;
+    type GetFileStream: Stream<Item = Result<Bytes, Self::Error>>;
 
-    type GetFileStream: Stream<Item = Result<Bytes, Self::Error>> + Debug;
-
-    /// Creates new mulipart upload stream
-    ///
-    /// Returns the upload handler, when it drops its automatically calls [`FilesStorage::abort_multipart_upload`]
+    /// Starts a multipart upload. It must be either completed or aborted
     #[result]
-    async fn create_multipart_upload(&self, key: files::StoragePath)
-    -> Self::MultipartUploadHandle;
+    async fn create_multipart_upload(&self, key: files::StoragePath) -> MultipartUpload;
 
     #[result]
     async fn upload_part(
         &self,
-        handle: &impl LockRawMultipartUploadHandle<
-            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
-        >,
+        upload: &MultipartUpload,
+        part_number: i32,
         part: Bytes,
-    );
+    ) -> UploadedPart;
 
-    /// Completes the multipart upload
-    ///
-    /// Returns the key
     #[result]
-    async fn complete_multipart_upload<H>(&self, handle: H) -> files::StoragePath
-    where
-        H: IntoRawMultipartUploadHandle<
-            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
-        >;
+    async fn complete_multipart_upload(&self, upload: MultipartUpload);
 
     /// Aborts the multipart upload, removing all already uploaded parts
     #[result]
-    async fn abort_multipart_upload<H>(&self, handle: H)
-    where
-        H: IntoRawMultipartUploadHandle<
-            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
-        >;
+    async fn abort_multipart_upload(&self, upload: MultipartUpload);
 
     /// Bulk deletes the provided ids
     #[result]
@@ -66,140 +81,4 @@ pub trait FilesStorage {
 
     #[result]
     async fn get_file(&self, path: files::StoragePath) -> Option<Self::GetFileStream>;
-}
-
-pub trait RawMultipartUploadHandle:
-    Send + Sync + Serialize + DeserializeOwned + Debug + Clone + 'static
-{
-}
-
-impl<T: Send + Sync + Serialize + DeserializeOwned + Debug + Clone + 'static>
-    RawMultipartUploadHandle for T
-{
-}
-
-macro_rules! lock_impls {
-    ($(
-        $ty:ty: (|$read_ty:ty as $read_self:ident| $read:expr, |$write_self:ident| $write:expr), (|$into_self:ident| $into:expr, |$from_raw:ident| $from:expr);
-    )*) => {
-        $(
-            impl<T: RawMultipartUploadHandle> HasRawMultipartUploadHandle for $ty {
-                type Raw = T;
-            }
-
-            impl<T: RawMultipartUploadHandle> IntoRawMultipartUploadHandle for $ty {
-                type Rest = ();
-
-                async fn into_raw(self) -> Option<(Self::Raw, Self::Rest)> {
-                    let $into_self = self;
-                    Some(($into, ()))
-                }
-
-                fn from_raw($from_raw: Self::Raw, _rest: Self::Rest) -> Self {
-                    $from
-                }
-            }
-
-            impl<T: RawMultipartUploadHandle> LockRawMultipartUploadHandle for $ty {
-                type ReadRaw<'a> = $read_ty;
-
-                async fn read_raw(&self) -> Option<Self::ReadRaw<'_>> {
-                    let $read_self = self;
-                    Some($read)
-                }
-
-                async fn with_write<R: Send>(
-                    &self,
-                    f: impl FnOnce(&mut Self::Raw) -> R + Send,
-                ) -> Option<R> {
-                    let $write_self = self;
-                    Some(f(&mut $write))
-                }
-            }
-        )*
-    };
-}
-
-lock_impls! {
-    RwLock<T>: (
-        |RwLockReadGuard<'a, T> as this| this.read(),
-        |this| this.write()
-    ), (
-        |this| this.into_inner(),
-        |raw| Self::new(raw)
-    );
-
-    Mutex<T>: (
-        |MutexGuard<'a, T> as this| this.lock(),
-        |this| this.lock()
-    ), (
-        |this| this.into_inner(),
-        |raw| Self::new(raw)
-    );
-}
-
-pub trait HasRawMultipartUploadHandle {
-    type Raw: RawMultipartUploadHandle;
-}
-
-pub trait IntoRawMultipartUploadHandle:
-    LockRawMultipartUploadHandle + Send + Sync + 'static
-{
-    type Rest: Send;
-
-    /// Consumes the handle, returning both the serializable raw data
-    /// and its internal resources (such as the S3 client) needed for [`from_raw`](Self::from_raw)
-    ///
-    /// Returns None if handle is dropped
-    fn into_raw(self) -> impl Future<Output = Option<(Self::Raw, Self::Rest)>> + Send;
-
-    // Re-creates the RAII handle from its raw data and internal
-    fn from_raw(raw: Self::Raw, rest: Self::Rest) -> Self;
-}
-
-pub trait LockRawMultipartUploadHandle:
-    HasRawMultipartUploadHandle + Send + Sync + 'static
-{
-    type ReadRaw<'a>: 'a + Deref<Target = Self::Raw>;
-
-    /// Returns a reference to the raw handle (which might be protected by a mutex guard)
-    ///
-    /// This can lock the inner synchronization primitives.
-    /// Prefer using [`with_read`](Self::with_read) for short-lived scopes to avoid deadlocks or extended lock contention
-    ///
-    /// Returns None if handle is dropped
-    fn read_raw<'a>(&'a self) -> impl Future<Output = Option<Self::ReadRaw<'a>>> + Send + 'a;
-
-    /// Executes a closure with a borrowed reference to the raw handle,
-    /// automatically dropping any internal locks (like mutex guards) immediately afterward
-    ///
-    /// Returns `None` if the underlying handle has already been consumed
-    fn with_read<'a, R>(
-        &'a self,
-        f: impl FnOnce(&Self::Raw) -> R + Send + 'a,
-    ) -> impl Future<Output = Option<R>> + Send + 'a {
-        async move { self.read_raw().await.map(|r| f(r.deref())) }
-    }
-
-    /// Executes a closure with a mutable reference to the raw handle.
-    ///
-    /// When the returned future resolves, the changes are visible to every
-    /// subsequent read, including handles that keep their state in a remote storage
-    ///
-    /// Returns `None` if the underlying handle has already been consumed
-    /// or the changes could not be saved
-    fn with_write<R: Send>(
-        &self,
-        f: impl FnOnce(&mut Self::Raw) -> R + Send,
-    ) -> impl Future<Output = Option<R>> + Send;
-}
-
-pub trait MultipartUploadHandle:
-    LockRawMultipartUploadHandle + IntoRawMultipartUploadHandle
-{
-}
-
-impl<T> MultipartUploadHandle for T where
-    T: LockRawMultipartUploadHandle + IntoRawMultipartUploadHandle
-{
 }

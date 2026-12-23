@@ -1,83 +1,20 @@
 use crate::service::{FolderUpdate, FolderUpdateKind, UpdatesService};
 use derive_new::new;
-use domain::models::{files, folders};
-use futures::Stream;
-use futures::StreamExt;
-use parking_lot::Mutex;
-use std::collections::HashMap;
-use std::fmt::Debug;
-use std::sync::Arc;
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
-use utils::stream::DebugStream;
+use domain::models::folders;
+use utils::events::{EventBus, EventStream};
 
-#[derive(Debug, new)]
-pub struct LocalUpdatesService {
-    channel_capacity: usize,
-    #[new(default)]
-    folders_channels: Mutex<HashMap<folders::Id, broadcast::Sender<Arc<FolderUpdate>>>>,
+#[derive(Debug, Clone, new)]
+pub struct BasicUpdatesService<B> {
+    bus: B,
 }
 
-impl LocalUpdatesService {
-    fn subscribe_channel(&self, folder_id: folders::Id) -> broadcast::Receiver<Arc<FolderUpdate>> {
-        let mut map = self.folders_channels.lock();
-        map.retain(|_, sender| sender.receiver_count() > 0);
-
-        map.entry(folder_id)
-            .or_insert_with(|| broadcast::channel(self.channel_capacity).0)
-            .subscribe()
+impl<B: EventBus<FolderUpdate>> UpdatesService for BasicUpdatesService<B> {
+    fn subscribe_folder(&self, folder_id: folders::Id) -> EventStream<FolderUpdate> {
+        self.bus.subscribe(folder_id).events
     }
 
-    fn get_channel(&self, folder_id: folders::Id) -> Option<broadcast::Sender<Arc<FolderUpdate>>> {
-        self.folders_channels.lock().get(&folder_id).cloned()
-    }
-
-    pub(super) fn send_update(&self, folder_id: folders::Id, kind: FolderUpdateKind) {
-        let is_delete = matches!(kind, FolderUpdateKind::FolderDeleted { .. });
-        let update = FolderUpdate { folder_id, kind };
-
-        if let Some(sender) = self.get_channel(update.folder_id) {
-            _ = sender.send(Arc::new(update))
-        }
-
-        if is_delete {
-            self.folder_deleted(folder_id);
-        }
-    }
-
-    fn folder_deleted(&self, folder_id: folders::Id) {
-        let mut map = self.folders_channels.lock();
-        map.remove(&folder_id);
-    }
-}
-
-impl UpdatesService for LocalUpdatesService {
-    type FoldersUpdateStream = impl Stream<Item = Arc<FolderUpdate>> + Debug;
-
-    fn subscribe_folder(&self, folder_id: folders::Id) -> Self::FoldersUpdateStream {
-        let receiver = self.subscribe_channel(folder_id);
-
-        DebugStream::new(BroadcastStream::new(receiver).filter_map(|res| async move { res.ok() }))
-    }
-
-    fn fire_file_uploaded(&self, file: files::Model) {
-        self.send_update(file.folder_id, FolderUpdateKind::FileUploaded { file })
-    }
-
-    fn fire_file_deleted(&self, file: files::Model) {
-        self.send_update(file.folder_id, FolderUpdateKind::FileDeleted { file })
-    }
-
-    fn fire_folder_renamed(&self, folder_id: folders::Id, new_folder_name: folders::FolderName) {
-        self.send_update(
-            folder_id,
-            FolderUpdateKind::FolderRenamed { new_folder_name },
-        )
-    }
-
-    fn fire_folder_deleted(&self, folder: folders::Model) {
-        let id = folder.id;
-        self.send_update(id, FolderUpdateKind::FolderDeleted { folder });
-        self.folder_deleted(id);
+    fn fire(&self, folder_id: folders::Id, kind: FolderUpdateKind) {
+        self.bus
+            .publish(folder_id, FolderUpdate { folder_id, kind });
     }
 }

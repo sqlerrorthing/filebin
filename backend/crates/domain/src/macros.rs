@@ -1,70 +1,107 @@
-macro_rules! tiny_str_sea_orm_derive {
-    ($ty:path as $len:literal: |$str:ident| $($construct:tt)*) => {
-        #[allow(unused_imports)]
-        const _: () = {
-            use super::*;
-            use sea_orm::entity::prelude::*;
+/// Defines a `Copy` newtype that can be used as a database column
+macro_rules! column_newtype {
+    ($name:ident($inner:ident)) => {
+        #[nutype::nutype(
+            const_fn,
+            derive(
+                Debug,
+                PartialEq,
+                Eq,
+                Hash,
+                Clone,
+                Copy,
+                Serialize,
+                Deserialize,
+                Deref,
+                AsRef,
+                Display,
+                FromStr
+            ),
+            derive_unchecked(sea_orm::entity::prelude::DeriveValueType)
+        )]
+        pub struct $name($inner);
+    };
+}
 
-            impl From<$ty> for Value {
-                fn from(source: $ty) -> Self {
+/// Defines a public id: an ASCII string of a fixed max length, stored as a database string
+macro_rules! public_id {
+    ($name:ident($len:literal)) => {
+        #[nutype::nutype(
+            const_fn,
+            derive(
+                Debug,
+                PartialEq,
+                Eq,
+                Clone,
+                Serialize,
+                Deserialize,
+                Deref,
+                AsRef,
+                Display,
+                FromStr
+            )
+        )]
+        pub struct $name(tinystr::TinyAsciiStr<$len>);
+
+        const _: () = {
+            use sea_orm::entity::prelude::*;
+            use sea_orm::sea_query::{ArrayType, Nullable, ValueType, ValueTypeErr};
+            use sea_orm::{ActiveValue, ColIdx, IntoActiveValue, TryGetError, TryGetable};
+            use tinystr::TinyAsciiStr;
+
+            impl From<$name> for Value {
+                fn from(source: $name) -> Self {
                     source.into_inner().as_str().into()
                 }
             }
 
-            #[automatically_derived]
-            impl sea_orm::TryGetable for $ty {
-                fn try_get_by<I: sea_orm::ColIdx>(res: &QueryResult, idx: I) -> Result<Self, TryGetError> {
-                    let v = <String as sea_orm::TryGetable>::try_get_by(res, idx)?;
-                    let $str = TinyAsciiStr::<$len>::try_from_str(&v)
-                        .map_err(|_| TryGetError::DbErr(DbErr::Type("mismatch types".to_string())))?;
+            impl TryGetable for $name {
+                fn try_get_by<I: ColIdx>(res: &QueryResult, idx: I) -> Result<Self, TryGetError> {
+                    let value = <String as TryGetable>::try_get_by(res, idx)?;
 
-                    Ok(tiny_str_sea_orm_derive!(@gb $($construct)*))
+                    TinyAsciiStr::try_from_str(&value)
+                        .map(Self::new)
+                        .map_err(|_| TryGetError::DbErr(DbErr::Type("mismatch types".to_string())))
                 }
             }
 
-            #[automatically_derived]
-            impl sea_orm::sea_query::ValueType for $ty {
-                fn try_from(v: Value) -> Result<Self, sea_orm::sea_query::ValueTypeErr> {
-                    let v = <String as sea_orm::sea_query::ValueType>::try_from(v)?;
-                    let $str = TinyAsciiStr::<$len>::try_from_str(&v)
-                        .map_err(|_| sea_orm::sea_query::ValueTypeErr)?;
+            impl ValueType for $name {
+                fn try_from(value: Value) -> Result<Self, ValueTypeErr> {
+                    let value = <String as ValueType>::try_from(value)?;
 
-                    Ok(tiny_str_sea_orm_derive!(@tf $($construct)*))
+                    TinyAsciiStr::try_from_str(&value)
+                        .map(Self::new)
+                        .map_err(|_| ValueTypeErr)
                 }
+
                 fn type_name() -> String {
-                    stringify!($ty).to_owned()
+                    stringify!($name).to_owned()
                 }
-                fn array_type() -> sea_orm::sea_query::ArrayType {
-                    <String as sea_orm::sea_query::ValueType>::array_type()
+
+                fn array_type() -> ArrayType {
+                    <String as ValueType>::array_type()
                 }
+
                 fn column_type() -> ColumnType {
-                    <String as sea_orm::sea_query::ValueType>::column_type()
+                    <String as ValueType>::column_type()
                 }
             }
 
-            #[automatically_derived]
-            impl sea_orm::sea_query::Nullable for $ty {
+            impl Nullable for $name {
                 fn null() -> Value {
                     Value::String(None)
                 }
             }
 
-            #[automatically_derived]
-            impl sea_orm::IntoActiveValue<$ty> for $ty {
-                fn into_active_value(self) -> sea_orm::ActiveValue<$ty> {
-                    sea_orm::ActiveValue::Set(self)
+            impl IntoActiveValue<$name> for $name {
+                fn into_active_value(self) -> ActiveValue<$name> {
+                    ActiveValue::Set(self)
                 }
             }
 
-            impl sea_orm::sea_query::postgres_array::NotU8 for $ty {}
+            impl sea_orm::sea_query::postgres_array::NotU8 for $name {}
         };
     };
-
-    (@gb $b:block)           => { $b };
-    (@gb $b:block, $_:block) => { $b };
-
-    (@tf $b:block)           => { $b };
-    (@tf $_:block, $b:block) => { $b };
 }
 
-pub(crate) use tiny_str_sea_orm_derive;
+pub(crate) use {column_newtype, public_id};

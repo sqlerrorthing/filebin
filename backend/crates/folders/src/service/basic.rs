@@ -7,12 +7,11 @@ use files::service::FilesService;
 use id_generator::service::IdGeneratorService;
 use service::business;
 use service::error::ServiceError;
-use std::hint::cold_path;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::spawn;
 use tracing::{error, info};
-use updates::service::UpdatesService;
+use updates::service::{FolderUpdateKind, UpdatesService};
 
 /// Max size of the encrypted name in bytes: 32 characters, up to 4 bytes each in UTF-8
 const MAX_FOLDER_NAME_SIZE: usize = 32 * 4;
@@ -42,23 +41,21 @@ where
     Self: Clone,
 {
     /// Returns if expired
-    #[inline(always)]
     fn delete_if_expired(&self, folder: &folders::Model) -> bool {
-        if folder.expired_at.is_some_and(|exp| Utc::now() > exp) {
-            cold_path();
-
-            info!("expired folder found, deleting");
-            let folder_id = folder.id;
-            let this = self.clone();
-            spawn(async move {
-                if let Err(err) = this.delete_folder(folder_id).await {
-                    error!(fodler = %folder_id, error = %err, "failed to remove expired folder");
-                }
-            });
-            true
-        } else {
-            false
+        if folder.expired_at.is_none_or(|exp| Utc::now() <= exp) {
+            return false;
         }
+
+        info!("expired folder found, deleting");
+        let folder_id = folder.id;
+        let this = self.clone();
+        spawn(async move {
+            if let Err(err) = this.delete_folder(folder_id).await {
+                error!(folder = %folder_id, error = %err, "failed to remove expired folder");
+            }
+        });
+
+        true
     }
 }
 
@@ -82,13 +79,14 @@ where
             .delete(folder_id)
             .await
             .map_err(Error::Repository)
-            .map(|res| {
-                if let Some(model) = res {
-                    self.updates_service.fire_folder_deleted(model);
-                    return true;
-                }
+            .map(|folder| {
+                let Some(folder) = folder else {
+                    return false;
+                };
 
-                false
+                self.updates_service
+                    .fire(folder_id, FolderUpdateKind::FolderDeleted { folder });
+                true
             })
     }
 
@@ -97,15 +95,15 @@ where
         folder_id: folders::Id,
         new_name: folders::FolderName,
     ) -> Result<Option<folders::Model>, ServiceError<RenameFolderError, Self::Error>> {
-        match new_name.as_ref().data.len() {
+        match new_name.data.len() {
             0 => return Err(business!(RenameFolderError::Empty)),
-            len if len > MAX_FOLDER_NAME_SIZE => return Err(business!(RenameFolderError::TooLong)),
-            _ => {}
-        };
+            1..=MAX_FOLDER_NAME_SIZE => {}
+            _ => return Err(business!(RenameFolderError::TooLong)),
+        }
 
         let model = self
             .folder_repository
-            .rename(folder_id, new_name.clone())
+            .rename(folder_id, new_name)
             .await
             .map_err(Error::Repository)?;
 
@@ -114,8 +112,12 @@ where
                 return Ok(None);
             }
 
-            self.updates_service
-                .fire_folder_renamed(folder_id, folder.encrypted_name.clone());
+            self.updates_service.fire(
+                folder_id,
+                FolderUpdateKind::FolderRenamed {
+                    new_folder_name: folder.encrypted_name.clone(),
+                },
+            );
         }
 
         Ok(model)
@@ -145,23 +147,20 @@ where
         encrypted_name: folders::FolderName,
         expires: Option<Duration>,
     ) -> Result<folders::Model, ServiceError<CreateFolderError, Self::Error>> {
-        match encrypted_name.as_ref().data.len() {
+        match encrypted_name.data.len() {
             0 => return Err(business!(CreateFolderError::EmptyName)),
-            len if len > MAX_FOLDER_NAME_SIZE => {
-                return Err(business!(CreateFolderError::NameTooLong));
-            }
-            _ => {}
-        };
+            1..=MAX_FOLDER_NAME_SIZE => {}
+            _ => return Err(business!(CreateFolderError::NameTooLong)),
+        }
 
-        let expired_at = match expires {
-            Some(expires) => Some(
+        let expired_at = expires
+            .map(|expires| {
                 TimeDelta::from_std(expires)
                     .ok()
                     .and_then(|expires| Utc::now().checked_add_signed(expires))
-                    .ok_or_else(|| business!(CreateFolderError::InvalidExpiration))?,
-            ),
-            None => None,
-        };
+                    .ok_or(business!(CreateFolderError::InvalidExpiration))
+            })
+            .transpose()?;
 
         let model = folders::NewFolder {
             public_id: self.id_generator_service.next_public_folder_id(),
