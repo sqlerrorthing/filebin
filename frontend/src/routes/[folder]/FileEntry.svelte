@@ -19,6 +19,7 @@
         previewKind,
         saveFile,
     } from "$lib/files/download";
+    import { baseName } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import { formatBytes } from "$lib/utils";
     import FilePreview from "./FilePreview.svelte";
@@ -41,6 +42,7 @@
     let fetching = $state.raw<AbortController | null>(null);
     let preview = $state.raw<Blob | null>(null);
 
+    const fileName = $derived(baseName(file.metadata.path));
     const kind = $derived(previewKind(file));
     const FileIcon = $derived(getFileIcon(file.metadata.type));
 
@@ -115,7 +117,7 @@
 {#snippet name()}
     <FileIcon class="h-5 w-5 shrink-0" />
     <span class="min-w-0 truncate" title={file.metadata.path}>
-        {file.metadata.path}
+        {fileName}
     </span>
 {/snippet}
 
@@ -153,8 +155,7 @@
             {:else}
                 <button
                     class="hover:bg-muted cursor-pointer p-2"
-                    onclick={() =>
-                        load((data) => saveFile(file.metadata.path, data))}
+                    onclick={() => load((data) => saveFile(fileName, data))}
                     title={m["common.actions.download"]()}
                 >
                     <Download class="h-4 w-4" />
@@ -167,7 +168,7 @@
     </div>
 
     {#if fetching}
-        <ProgressBar percent={progress} label={file.metadata.path} />
+        <ProgressBar percent={progress} label={fileName} />
     {/if}
     {#if error}
         <span class="text-destructive text-sm">{error}</span>
@@ -180,7 +181,7 @@
         {file}
         {kind}
         {data}
-        onDownload={() => saveFile(file.metadata.path, data)}
+        onDownload={() => saveFile(fileName, data)}
         onClose={() => (preview = null)}
     />
 {/if}

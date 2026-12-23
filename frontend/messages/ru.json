@@ -9,7 +9,6 @@
             "close": "Закрыть",
             "confirm": "Подтвердить",
             "join": "Присоединиться",
-            "upload": "Загрузить",
             "copy-code": "Скопировать код",
             "copy-link": "Скопировать ссылку",
             "copied": "Скопировано",
@@ -42,16 +41,21 @@
         "back": "Вернуться в папку «{name}»"
     },
     "files": {
-        "drop-zone": "Перетащите файлы сюда",
+        "drop-zone": "Перетащите файлы или папки сюда",
         "limit-info": "До {limit}",
         "counter": "{count} из {max}",
         "empty": "Здесь пока нет файлов",
         "size-counter": "{used} из {max}",
         "full": "Папка заполнена",
         "download-error": "Не удалось скачать файл: {error}",
-        "delete-error": "Не удалось удалить файл: {error}"
+        "delete-error": "Не удалось удалить файл: {error}",
+        "directory-info": "Файлов: {count} · {size}"
     },
     "upload": {
+        "files": "Файлы",
+        "directory": "Папка",
+        "pick-files": "Загрузить файлы",
+        "pick-directory": "Загрузить папку",
         "total": "Загрузка",
         "time-left": "осталось {time}",
         "failed": "Не загружено: {count}",
@@ -68,7 +72,10 @@
             "folder-full": "В папке не хватает места",
             "no-access": "Нет прав на загрузку в эту папку",
             "unreadable": "Браузер не смог прочитать файл. Выберите его ещё раз",
-            "connection": "Нет связи с сервером"
+            "connection": "Нет связи с сервером",
+            "directory-empty": "В выбранной папке нет файлов",
+            "directory-too-many": "Папка не загружена. Файлов в ней: {count}, а поместится ещё {free}",
+            "directory-too-large": "Папка не загружена. Она занимает {size}, а свободно {free}"
         }
     },
     "share": {

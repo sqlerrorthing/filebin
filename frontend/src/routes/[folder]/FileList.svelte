@@ -15,9 +15,13 @@
     import { type UploadItem, uploadStore } from "$lib/stores/upload.svelte";
     import ErrorBanner from "$lib/components/error/ErrorBanner.svelte";
     import UploadSummary from "$lib/components/upload/UploadSummary.svelte";
+    import DirectoryActions from "./DirectoryActions.svelte";
+    import DirectoryUpload from "./DirectoryUpload.svelte";
+    import FileTree from "./FileTree.svelte";
     import FileEntry from "./FileEntry.svelte";
     import { decryptBlobAsString } from "$lib/crypt";
     import { type DecryptedFileView, fetchFile } from "$lib/files/download";
+    import { buildTree } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import UploadEntry from "./UploadEntry.svelte";
     import { activeFolder } from "$lib/stores/folder.svelte";
@@ -50,6 +54,13 @@
     );
     const visibleUploads = $derived(
         uploads.filter((u) => u.status.case !== "completed")
+    );
+
+    const fileTree = $derived(
+        buildTree(files.values(), (file) => file.metadata.path)
+    );
+    const uploadTree = $derived(
+        buildTree(visibleUploads, (upload) => upload.path)
     );
 
     $effect(() => {
@@ -151,8 +162,8 @@
         </div>
 
         {#if files.size > 0}
-            <div class="flex flex-col gap-1">
-                {#each files as [fileId, file] (fileId)}
+            <FileTree directory={fileTree} getKey={(file) => file.id.value}>
+                {#snippet entry(file)}
                     <FileEntry
                         {file}
                         onFetch={(onProgress, signal) =>
@@ -161,8 +172,16 @@
                             ? () => deleteFile(ownedRef, file.id)
                             : undefined}
                     />
-                {/each}
-            </div>
+                {/snippet}
+                {#snippet details(directory)}
+                    <DirectoryActions
+                        files={directory.allFiles}
+                        onDelete={ownedRef
+                            ? (file) => deleteFile(ownedRef, file.id)
+                            : undefined}
+                    />
+                {/snippet}
+            </FileTree>
         {:else if visibleUploads.length === 0}
             <p class="text-muted-foreground py-4 text-center">
                 {m["files.empty"]()}
@@ -172,11 +191,19 @@
         <UploadSummary {uploads} />
 
         {#if visibleUploads.length > 0}
-            <div class="flex flex-col gap-1">
-                {#each visibleUploads as upload (upload.id)}
+            <FileTree directory={uploadTree} getKey={(upload) => upload.id}>
+                {#snippet entry(upload)}
                     <UploadEntry {upload} />
-                {/each}
-            </div>
+                {/snippet}
+                {#snippet details(directory)}
+                    <DirectoryUpload
+                        path={directory.path}
+                        uploads={uploads.filter((u) =>
+                            u.path.startsWith(`${directory.path}/`)
+                        )}
+                    />
+                {/snippet}
+            </FileTree>
         {/if}
     </div>
 {/if}

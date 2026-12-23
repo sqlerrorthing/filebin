@@ -1,5 +1,6 @@
 <script lang="ts">
     import ProgressBar from "$lib/components/ProgressBar.svelte";
+    import { baseName } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import { type UploadItem, uploadStore } from "$lib/stores/upload.svelte";
     import { formatBytes } from "$lib/utils";
@@ -8,12 +9,13 @@
     let { upload }: { upload: UploadItem } = $props();
 
     const status = $derived(upload.status);
+    const name = $derived(baseName(upload.path));
 </script>
 
 <div class="flex w-full flex-col gap-1 py-1">
     <div class="flex items-center gap-2">
-        <span class="min-w-0 flex-1 truncate" title={upload.file.name}>
-            {upload.file.name}
+        <span class="min-w-0 flex-1 truncate" title={upload.path}>
+            {name}
         </span>
 
         {#if status.case !== "error"}
@@ -40,7 +42,7 @@
     {#if status.case === "error"}
         <span class="text-destructive text-sm">{status.error}</span>
     {:else}
-        <ProgressBar percent={upload.percent} label={upload.file.name} />
+        <ProgressBar percent={upload.percent} label={name} />
         <span class="text-muted-foreground text-sm tabular-nums">
             {#if status.case === "queued" || status.case === "finishing" || status.case === "retrying"}
                 {m[`upload.status.${status.case}`]()}

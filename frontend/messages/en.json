@@ -9,7 +9,6 @@
             "close": "Close",
             "confirm": "Confirm",
             "join": "Join",
-            "upload": "Upload",
             "copy-code": "Copy code",
             "copy-link": "Copy link",
             "copied": "Copied",
@@ -42,16 +41,21 @@
         "back": "Back to folder “{name}”"
     },
     "files": {
-        "drop-zone": "Drop files here",
+        "drop-zone": "Drop files or folders here",
         "limit-info": "Up to {limit}",
         "counter": "{count} of {max}",
         "empty": "No files here yet",
         "size-counter": "{used} of {max}",
         "full": "The folder is full",
         "download-error": "Could not download the file: {error}",
-        "delete-error": "Could not delete the file: {error}"
+        "delete-error": "Could not delete the file: {error}",
+        "directory-info": "Files: {count} · {size}"
     },
     "upload": {
+        "files": "Files",
+        "directory": "Folder",
+        "pick-files": "Upload files",
+        "pick-directory": "Upload a folder",
         "total": "Uploading",
         "time-left": "{time} left",
         "failed": "Not uploaded: {count}",
@@ -68,7 +72,10 @@
             "folder-full": "Not enough space in the folder",
             "no-access": "No permission to upload to this folder",
             "unreadable": "The browser could not read the file. Select it again",
-            "connection": "No connection to the server"
+            "connection": "No connection to the server",
+            "directory-empty": "The selected folder has no files",
+            "directory-too-many": "The folder was not uploaded. It has {count} files, but only {free} more fit",
+            "directory-too-large": "The folder was not uploaded. It takes {size}, but only {free} is free"
         }
     },
     "share": {

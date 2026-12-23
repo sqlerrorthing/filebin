@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { FileUp, LoaderCircle } from "@lucide/svelte";
+    import { FileUp, FolderUp, LoaderCircle } from "@lucide/svelte";
     import * as m from "$lib/paraglide/messages";
     import { exportKey, generateCryptoKey } from "$lib/crypt";
     import { createFolder } from "$lib/folders/create";
@@ -8,7 +8,17 @@
     import { onMount } from "svelte";
     import { activeFolder } from "$lib/stores/folder.svelte.js";
     import { localizeHref } from "$lib/paraglide/runtime";
-    import { fileProblem, uploadStore } from "$lib/stores/upload.svelte.js";
+    import {
+        directoryProblem,
+        fileProblem,
+        uploadStore,
+    } from "$lib/stores/upload.svelte.js";
+    import {
+        directoryEntries,
+        readEntries,
+        toSource,
+        type UploadSource,
+    } from "$lib/files/sources";
     import { portal } from "$lib/actions/portal";
 
     let {
@@ -21,23 +31,55 @@
     let loading = $state(false);
     let error = $state<string | null>(null);
     let fileInput = $state<HTMLInputElement | null>(null);
+    let directoryInput = $state<HTMLInputElement | null>(null);
     let isDragging = $state(false);
 
-    async function handleUpload(files: FileList | File[]) {
-        if (loading || files.length === 0) return;
+    /** What the open folder holds and is about to receive. */
+    function usedSpace() {
+        const pending = uploadStore.pending(activeFolder.id?.value ?? "");
+        return {
+            files: (activeFolder.usage?.files ?? 0) + pending.files,
+            bytes: (activeFolder.usage?.bytes ?? 0) + pending.bytes,
+        };
+    }
+
+    async function handleFiles(files: Iterable<File>) {
+        const sources = Array.from(files, toSource);
+        await handleUpload(async () => sources);
+    }
+
+    async function handleUpload(
+        getSources: () => Promise<UploadSource[]>,
+        isDirectory = false
+    ) {
+        if (loading) return;
 
         loading = true;
         error = null;
 
         try {
+            const sources = await getSources();
+            if (sources.length === 0) {
+                if (isDirectory) error = m["upload.errors.directory-empty"]();
+                return;
+            }
+
+            if (isDirectory) {
+                error = directoryProblem(
+                    sources,
+                    newFolder ? { files: 0, bytes: 0 } : usedSpace()
+                );
+                if (error) return;
+            }
+
             if (!newFolder && activeFolder.ownedRef && activeFolder.key) {
                 uploadStore.addFiles(
-                    files,
+                    sources,
                     activeFolder.key,
                     activeFolder.ownedRef
                 );
             } else {
-                const problems = Array.from(files, fileProblem);
+                const problems = sources.map(({ file }) => fileProblem(file));
                 if (problems.every((problem) => problem !== null)) {
                     error = problems[0];
                     return;
@@ -51,7 +93,7 @@
 
                 await activeFolder.set(folder.folder!!, key, folder.token!!);
 
-                uploadStore.addFiles(files, key, activeFolder.ownedRef!!);
+                uploadStore.addFiles(sources, key, activeFolder.ownedRef!!);
 
                 const exportedKey = await exportKey(key);
                 await goto(
@@ -114,6 +156,12 @@
         const items = event.clipboardData?.items;
         if (!items) return;
 
+        const entries = directoryEntries(items);
+        if (entries) {
+            handleUpload(() => readEntries(entries), true);
+            return;
+        }
+
         const files: File[] = [];
 
         for (const item of items) {
@@ -158,13 +206,13 @@
                     const textFile = new File([text], `clipboard.txt`, {
                         type: "text/plain",
                     });
-                    handleUpload([textFile]);
+                    handleFiles([textFile]);
                 });
             }
         }
 
         if (files.length > 0) {
-            handleUpload(files);
+            handleFiles(files);
         }
     }
 
@@ -172,7 +220,8 @@
         const input = event.target as HTMLInputElement;
         if (input.files) {
             // Resetting the input empties its live list, so copy it first.
-            handleUpload(Array.from(input.files));
+            const sources = Array.from(input.files, toSource);
+            handleUpload(async () => sources, input === directoryInput);
             input.value = "";
         }
     }
@@ -181,7 +230,13 @@
         isDragging = false;
         if (event.dataTransfer?.types.includes("Files")) {
             event.preventDefault();
-            handleUpload(event.dataTransfer.files);
+
+            const entries = directoryEntries(event.dataTransfer.items);
+            if (entries) {
+                handleUpload(() => readEntries(entries), true);
+            } else {
+                handleFiles(event.dataTransfer.files);
+            }
         }
     }
 
@@ -221,12 +276,19 @@
     onchange={onFileSelect}
     class="hidden"
 />
+<input
+    type="file"
+    webkitdirectory
+    bind:this={directoryInput}
+    onchange={onFileSelect}
+    class="hidden"
+/>
 
 {#if error}
     <p class="text-destructive text-center">{error}</p>
 {/if}
 
-<div class="relative">
+<div class="flex flex-wrap justify-center gap-2">
     {#if isDragging}
         <div
             use:portal
@@ -246,17 +308,28 @@
     <button
         class={cn(
             `bg-primary text-primary-foreground hover:bg-accent-foreground flex
-            cursor-pointer justify-center gap-3 px-4 py-2 shadow-sm sm:w-48`,
+            cursor-pointer justify-center gap-3 px-4 py-2 shadow-sm sm:w-40`,
             loading && "bg-muted-foreground"
         )}
         onclick={() => fileInput?.click()}
         disabled={loading}
+        title={m["upload.pick-files"]()}
     >
         {#if loading}
             <LoaderCircle class="animate-spin" />
         {:else}
             <FileUp />
         {/if}
-        {m["common.actions.upload"]()}
+        {m["upload.files"]()}
+    </button>
+    <button
+        class="hover:bg-muted flex cursor-pointer justify-center gap-3 border
+            px-4 py-2 shadow-sm disabled:opacity-50 sm:w-40"
+        onclick={() => directoryInput?.click()}
+        disabled={loading}
+        title={m["upload.pick-directory"]()}
+    >
+        <FolderUp />
+        {m["upload.directory"]()}
     </button>
 </div>

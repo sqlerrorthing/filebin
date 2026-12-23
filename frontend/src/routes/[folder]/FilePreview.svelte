@@ -1,6 +1,7 @@
 <script lang="ts">
     import { portal } from "$lib/actions/portal";
     import type { DecryptedFileView, PreviewKind } from "$lib/files/download";
+    import { baseName } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import { Download, X } from "@lucide/svelte";
     import { onDestroy } from "svelte";
@@ -19,6 +20,8 @@
         onClose: () => void;
     } = $props();
 
+    const name = $derived(baseName(file.metadata.path));
+
     // The component is created anew for every preview, so the props are fixed.
     // svelte-ignore state_referenced_locally
     const url = URL.createObjectURL(
@@ -34,11 +37,11 @@
     class="bg-background/95 fixed inset-0 z-50 flex flex-col gap-3 p-4"
     role="dialog"
     aria-modal="true"
-    aria-label={file.metadata.path}
+    aria-label={name}
 >
     <div class="flex items-center gap-2">
         <span class="min-w-0 flex-1 truncate font-medium">
-            {file.metadata.path}
+            {name}
         </span>
         <button
             class="hover:bg-muted cursor-pointer p-2"
@@ -60,7 +63,7 @@
         {#if kind === "image"}
             <img
                 src={url}
-                alt={file.metadata.path}
+                alt={name}
                 class="max-h-full max-w-full object-contain"
             />
         {:else if kind === "video"}
