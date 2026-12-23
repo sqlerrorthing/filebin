@@ -36,6 +36,10 @@
 
     let secondsLeft = $state(0);
 
+    // The receiver leaves the session right after it gets the key, so the session
+    // can be closed before the response to `sendKey` arrives
+    let isSendingKey = false;
+
     $effect(() => {
         if (shareState.step !== "waiting") return;
 
@@ -122,15 +126,29 @@
 
                     case "sessionClosed":
                         if (
+                            !isSendingKey &&
                             (shareState.step as ShareState["step"]) !==
-                            "success"
+                                "success"
                         )
                             handleClose();
                         return;
                 }
             }
+
+            if (
+                !abortController.signal.aborted &&
+                !isSendingKey &&
+                (shareState.step as ShareState["step"]) !== "success"
+            ) {
+                showError(m["share.session.closed"]());
+            }
         } catch (e: any) {
-            if (abortController.signal.aborted) return;
+            if (
+                abortController.signal.aborted ||
+                isSendingKey ||
+                (shareState.step as ShareState["step"]) === "success"
+            )
+                return;
             showError(e?.message || String(e));
         }
     }
@@ -141,6 +159,7 @@
         const { sharedSecretKey, sessionId } = shareState;
 
         try {
+            isSendingKey = true;
             shareState = { step: "loading" };
             const encryptedKey = await encryptFolderKey(
                 sharedSecretKey,
@@ -158,6 +177,8 @@
         } catch (e: any) {
             if (abortController.signal.aborted) return;
             showError(e?.message || String(e));
+        } finally {
+            isSendingKey = false;
         }
     }
 

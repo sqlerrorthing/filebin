@@ -1,21 +1,25 @@
 use crate::rabbitmq::listener::Listener;
 use crate::rabbitmq::message::Message;
+use crate::rabbitmq::session::LocalSessions;
 use amqprs::BasicProperties;
 use amqprs::Deliver;
 use amqprs::channel::Channel;
 use amqprs::consumer::AsyncConsumer;
 use async_trait::async_trait;
 use derive_new::new;
-use futures::SinkExt;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
+use uuid::Uuid;
 
 #[derive(new)]
-pub struct InstanceRabbitMQConsumer<L: Listener> {
+pub(super) struct InstanceRabbitMQConsumer<L: Listener> {
+    /// Id of this instance, its own messages are already delivered locally
+    instance_id: Uuid,
     listener: L,
+    local: LocalSessions<L>,
     counts: Arc<Mutex<HashMap<L::SessionId, usize>>>,
     binding_tx: UnboundedSender<BindingCmd<L::SessionId>>,
 }
@@ -34,6 +38,7 @@ pub enum BindingCmdKind {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct QueueMessage<L: Listener> {
+    pub origin: Uuid,
     pub session_id: L::SessionId,
     pub message: L::Message,
 }
@@ -54,9 +59,15 @@ where
             let session_id = msg.session_id;
             let is_close = msg.message.is_close();
 
-            self.listener.on_message(&session_id, msg.message);
+            self.listener.on_message(&session_id, &msg.message);
+
+            if msg.origin != self.instance_id {
+                self.local.broadcast_message(&session_id, msg.message);
+            }
 
             if is_close {
+                self.local.close(&session_id);
+
                 let mut counts = self.counts.lock();
                 if counts.remove(&session_id).is_some() {
                     let _ = self

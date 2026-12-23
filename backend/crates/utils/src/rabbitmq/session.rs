@@ -54,63 +54,24 @@ pub(super) struct LocalSessions<L: Listener> {
 }
 
 impl<L: Listener> LocalSessions<L> {
-    pub fn get_or_create_sender(
-        &self,
-        session_id: &L::SessionId,
-    ) -> broadcast::Sender<L::StreamItem> {
-        let mut map = self.sessions.lock();
-
-        if let Some(control) = map.get(session_id) {
-            return control.tx.clone();
-        }
-
-        let (tx, _) = broadcast::channel(32);
-
-        map.insert(
-            session_id.clone(),
-            SessionControl {
-                tx: tx.clone(),
-                data: L::LocalSessionData::new(session_id),
-            },
-        );
-
-        tx
-    }
-
-    pub fn get_or_create_sender_with_control(
-        &self,
-        session_id: &L::SessionId,
-    ) -> (broadcast::Sender<L::StreamItem>, L::LocalSessionData) {
-        let mut map = self.sessions.lock();
-
-        if let Some(control) = map.get(session_id) {
-            return (control.tx.clone(), control.data.clone());
-        }
-
-        let (tx, _) = broadcast::channel(32);
-        let data = L::LocalSessionData::new(session_id);
-
-        let control = SessionControl {
-            tx: tx.clone(),
-            data: data.clone(),
-        };
-
-        map.insert(session_id.clone(), control);
-
-        (tx, data)
-    }
-
-    pub fn remove_session(&self, session_id: &L::SessionId) {
-        self.sessions.lock().remove(session_id);
-    }
-
     pub fn subscribe_session(
         &self,
         session_id: &L::SessionId,
     ) -> SubscribedSession<impl Stream<Item = L::StreamItem> + Send + Sync + Debug + use<L>, L>
     {
-        let (tx, data) = self.get_or_create_sender_with_control(session_id);
-        let rx = tx.subscribe();
+        let (rx, data) = {
+            let mut map = self.sessions.lock();
+            map.retain(|_, control| control.tx.receiver_count() > 0);
+
+            let control = map
+                .entry(session_id.clone())
+                .or_insert_with(|| SessionControl {
+                    tx: broadcast::channel(32).0,
+                    data: L::LocalSessionData::new(session_id),
+                });
+
+            (control.tx.subscribe(), control.data.clone())
+        };
 
         SubscribedSession::new(
             DebugStream::new(BroadcastStream::new(rx).filter_map(|res| async move { res.ok() })),
@@ -119,7 +80,9 @@ impl<L: Listener> LocalSessions<L> {
     }
 
     pub fn broadcast_message(&self, session_id: &L::SessionId, message: L::Message) {
-        _ = self.get_or_create_sender(session_id).send(message.into());
+        if let Some(control) = self.sessions.lock().get(session_id) {
+            _ = control.tx.send(message.into());
+        }
     }
 
     pub fn close(&self, session_id: &L::SessionId) {

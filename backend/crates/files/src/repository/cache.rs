@@ -23,7 +23,7 @@ fn folder_files_count_key(folder_id: folders::Id) -> String {
 }
 
 fn folder_files_size_key(folder_id: folders::Id) -> String {
-    format!("{PREFIX}:folder:count:{folder_id}")
+    format!("{PREFIX}:folder:size:{folder_id}")
 }
 
 impl<S, R> FilesRepository for Cache<S, R>

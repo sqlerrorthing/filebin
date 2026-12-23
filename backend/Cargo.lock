@@ -1171,6 +1171,7 @@ dependencies = [
  "derive-new",
  "derive_builder",
  "parking_lot",
+ "postcard",
  "serde",
  "storage",
  "tokio",
@@ -2070,6 +2071,7 @@ name = "folders"
 version = "0.1.0"
 dependencies = [
  "cache",
+ "chrono",
  "derive-new",
  "domain",
  "files",
@@ -5646,6 +5648,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -13,6 +13,16 @@ pub enum RenameFolderError {
     TooLong,
 }
 
+#[derive(Debug, Error)]
+pub enum CreateFolderError {
+    #[error("folder name is empty")]
+    EmptyName,
+    #[error("folder name is too long")]
+    NameTooLong,
+    #[error("invalid expiration")]
+    InvalidExpiration,
+}
+
 #[service]
 pub trait FoldersService {
     type Error;
@@ -33,7 +43,7 @@ pub trait FoldersService {
         public_id: folders::PublicId,
     ) -> Option<folders::Model>;
 
-    #[result]
+    #[result(CreateFolderError)]
     async fn create_folder(
         &self,
         encrypted_name: folders::FolderName,

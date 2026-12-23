@@ -45,9 +45,13 @@
     }
 
     async function handleJoin(code: string): Promise<boolean> {
+        abortController?.abort();
+
+        const controller = new AbortController();
+        abortController = controller;
+
         try {
             joinState = { step: "connecting" };
-            abortController = new AbortController();
 
             const keyPair = await generateEcdhKeyPair();
             const pubKeyBytes = await exportPublicKey(keyPair.publicKey);
@@ -57,12 +61,14 @@
                     code,
                     publicKey: pubKeyBytes,
                 }),
-                { signal: abortController.signal }
+                { signal: controller.signal }
             );
 
             let sharedSecretKey: CryptoKey | null = null;
 
             for await (const resp of stream) {
+                if (controller.signal.aborted) return false;
+
                 switch (resp.event.case) {
                     case "sessionConnected": {
                         const senderPk = resp.event.value.senderPublicKey;
@@ -95,13 +101,18 @@
                 }
             }
         } catch (err: any) {
-            if (abortController?.signal.aborted) return false;
+            if (controller.signal.aborted) return false;
             showError(err?.message || String(err));
 
             return false;
         }
 
-        return true;
+        // The sender closed the session without sending the key
+        if (!controller.signal.aborted) {
+            showError(m["share.session.closed"]());
+        }
+
+        return false;
     }
 
     function clearError() {

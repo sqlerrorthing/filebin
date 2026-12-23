@@ -32,6 +32,28 @@ pub enum Error<FS: FilesStorage, FR: FilesRepository> {
     Repository(#[source] FR::Error),
 }
 
+impl<FS, FR, IGS, US> BasicFilesService<FS, FR, IGS, US>
+where
+    FS: FilesStorage,
+    FR: FilesRepository,
+{
+    /// Saves the uploaded file, removing its content from the storage on failure
+    async fn save_file(&self, new_file: NewFile) -> Result<files::Model, Error<FS, FR>> {
+        let storage_path = new_file.storage_path;
+
+        match self.files_repository.new_file(new_file).await {
+            Ok(file) => Ok(file),
+            Err(err) => {
+                if let Err(e) = self.files_storage.delete(storage_path).await {
+                    error!(error = %e, "failed to delete unsaved file from storage!")
+                }
+
+                Err(Error::Repository(err))
+            }
+        }
+    }
+}
+
 impl<FS, FR, IGS, US> FilesService for BasicFilesService<FS, FR, IGS, US>
 where
     FS: FilesStorage,
@@ -72,10 +94,17 @@ where
             return Ok(());
         }
 
-        self.files_storage
+        // The files are already gone from the repository, so a storage error
+        // must not prevent the folder itself from being deleted
+        if let Err(e) = self
+            .files_storage
             .bulk_delete(files.into_iter().map(|f| f.storage_path).collect())
             .await
-            .map_err(Error::Storage)
+        {
+            error!(error = %e, %folder_id, "failed to delete folder files from storage!")
+        }
+
+        Ok(())
     }
 
     async fn list_folder_files(
@@ -137,20 +166,16 @@ where
             .await
             .map_err(Error::Storage)?;
 
-        let file = self
-            .files_repository
-            .new_file(NewFile {
-                public_id: self.id_generator_service.next_public_file_id(),
-                folder_id,
-                data_meta,
-                meta: file_meta,
-                storage_path,
-                file_size: total_bytes_received as _,
-            })
-            .await
-            .map_err(Error::Repository)?;
-
-        Ok(file)
+        self.save_file(NewFile {
+            public_id: self.id_generator_service.next_public_file_id(),
+            folder_id,
+            data_meta,
+            meta: file_meta,
+            storage_path,
+            file_size: total_bytes_received as _,
+        })
+        .await
+        .map_err(Into::into)
     }
 
     async fn initiate_storage_upload(&self) -> Result<Self::MultipartUploadHandle, Self::Error> {
@@ -188,20 +213,27 @@ where
             .await
             .map_err(Error::Storage)?;
 
-        let file = self
-            .files_repository
-            .new_file(NewFile {
-                public_id: self.id_generator_service.next_public_file_id(),
-                folder_id: upload_file.folder_id,
-                data_meta: upload_file.data_meta,
-                meta: upload_file.meta,
-                storage_path,
-                file_size: upload_file.file_size,
-            })
-            .await
-            .map_err(Error::Repository)?;
+        self.save_file(NewFile {
+            public_id: self.id_generator_service.next_public_file_id(),
+            folder_id: upload_file.folder_id,
+            data_meta: upload_file.data_meta,
+            meta: upload_file.meta,
+            storage_path,
+            file_size: upload_file.file_size,
+        })
+        .await
+    }
 
-        Ok(file)
+    async fn abort_multipart_upload<H>(&self, handle: H) -> Result<(), Self::Error>
+    where
+        H: IntoRawMultipartUploadHandle<
+            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
+        >,
+    {
+        self.files_storage
+            .abort_multipart_upload(handle)
+            .await
+            .map_err(Error::Storage)
     }
 
     async fn get_file_by_storage_path(

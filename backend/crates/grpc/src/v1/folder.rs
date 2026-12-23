@@ -11,7 +11,7 @@ use auth::service::TokenService;
 use derive_new::new;
 use domain::models;
 use domain::models::encrypted_blobs;
-use folders::service::RenameFolderError;
+use folders::service::{CreateFolderError, RenameFolderError};
 use futures::Stream;
 use pbjson_types::Empty;
 use tonic::codegen::tokio_stream::StreamExt;
@@ -51,7 +51,14 @@ where
                     .ok_or_invalid_argument("invalid expiration")?,
             )
             .await
-            .ok_or_internal()?;
+            .split_business()?
+            .map_err(|e| match e {
+                CreateFolderError::EmptyName => Status::invalid_argument("name is empty"),
+                CreateFolderError::NameTooLong => Status::invalid_argument("name is too long"),
+                CreateFolderError::InvalidExpiration => {
+                    Status::invalid_argument("invalid expiration")
+                }
+            })?;
 
         let token = self
             .token_service
