@@ -1,60 +1,46 @@
 pub mod basic;
-pub mod rabbitmq;
 
-use derive_new::new;
 use domain::models::{files, folders};
-use futures::Stream;
-use pastey::paste;
 use serde::{Deserialize, Serialize};
 use service::service;
-use std::fmt::Debug;
-use std::sync::Arc;
+use utils::events::{Event, EventStream};
 
-macro_rules! make_updates_service {
-    (
-        $(
-            $(#[$meta:meta])*
-            $update:ident { $($field:ident : $field_ty:ty),* $(,)? }
-            $( | { $($extra_field:ident : $extra_ty:ty),* $(,)? } )?
-        );* $(;)?
-    ) => {
-        #[allow(clippy::redundant_field_names)]
-        #[derive(Debug, Clone, Serialize, Deserialize, new)]
-        pub struct FolderUpdate {
-            pub folder_id: folders::Id,
-            pub kind: FolderUpdateKind
-        }
-
-        #[derive(Debug, Clone, Serialize, Deserialize)]
-        pub enum FolderUpdateKind {
-            $(
-                $(#[$meta])*
-                $update { $( $field : $field_ty ),* }
-            ),*
-        }
-
-        paste! {
-            #[service(dynamic)]
-            pub trait UpdatesService {
-                /// The stream will close when the folder is deleted.
-                /// This stream can be dropped to unsubscribe.
-                type FoldersUpdateStream: Stream<Item = Arc<FolderUpdate>>;
-
-                fn subscribe_folder(&self, folder_id: folders::Id) -> Self::FoldersUpdateStream;
-
-
-                $(
-                    fn [<fire_ $update:snake>](&self $(, $($extra_field : $extra_ty)* )? $(, $field : $field_ty )*);
-                )*
-            }
-        }
-    };
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderUpdate {
+    pub folder_id: folders::Id,
+    pub kind: FolderUpdateKind,
 }
 
-make_updates_service! {
-    FileUploaded  { file: files::Model };
-    FileDeleted   { file: files::Model };
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FolderUpdateKind {
+    FileUploaded {
+        file: files::Model,
+    },
+    FileDeleted {
+        file: files::Model,
+    },
+    FolderRenamed {
+        new_folder_name: folders::FolderName,
+    },
+    FolderDeleted {
+        folder: folders::Model,
+    },
+}
 
-    FolderRenamed { new_folder_name: folders::FolderName } | { folder_id: folders::Id };
-    FolderDeleted { folder: folders::Model };
+impl Event for FolderUpdate {
+    type Topic = folders::Id;
+    type State = ();
+
+    fn is_last(&self) -> bool {
+        matches!(self.kind, FolderUpdateKind::FolderDeleted { .. })
+    }
+}
+
+#[service]
+pub trait UpdatesService {
+    /// The stream will close when the folder is deleted.
+    /// This stream can be dropped to unsubscribe.
+    fn subscribe_folder(&self, folder_id: folders::Id) -> EventStream<FolderUpdate>;
+
+    fn fire(&self, folder_id: folders::Id, update: FolderUpdateKind);
 }

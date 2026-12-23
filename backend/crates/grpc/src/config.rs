@@ -1,7 +1,5 @@
 use byte_unit::Byte;
 use config_impl::{ConfigError, FileFormat};
-use pastey::paste;
-pub use secrecy;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use std::env::var;
@@ -10,95 +8,71 @@ use std::time::Duration;
 use tower_http::cors::AllowOrigin;
 use wildmatch::WildMatch;
 
-macro_rules! config {
-    (@gen_struct [$(#[$struct_attrs:meta])*] $vis:vis $field:ident { $($sub:tt)* }) => {
-        paste! {
-            config! {
-                $(#[$struct_attrs])*
-                $vis [<$field:camel>] { $($sub)* }
-            }
-        }
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Config {
+    pub cors: CorsOrigins,
+    pub jwt: Jwt,
+    pub caches: Caches,
+    pub share: Share,
+    pub redis: Redis,
+    pub rabbitmq: Rabbitmq,
+    pub limits: Limits,
+    pub storage: Storage,
+    pub db: Db,
+}
 
-    (@parse $name:ident { struct_attrs: [$(#[$struct_attrs:meta])*] fields: { $($out:tt)* } }) => {
-        #[derive(Debug, Clone)]
-        $(#[$struct_attrs])*
-        pub struct $name {
-            $($out)*
-        }
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Jwt {
+    #[serde(with = "humantime_serde")]
+    pub expires: Duration,
+    pub secret: SecretString,
+}
 
-    (@parse $name:ident { struct_attrs: [$(#[$struct_attrs:meta])*] fields: { $($out:tt)* } }
-        $(#[$attrs:meta])* $vis:vis $field:ident : { $($sub:tt)* } , $($rest:tt)*
-    ) => {
-        config!(@gen_struct [$(#[$struct_attrs])*] $vis $field { $($sub)* });
-        config!(@parse $name {
-            struct_attrs: [$(#[$struct_attrs])*]
-            fields: {
-                $($out)*
-                $(#[$attrs])*
-                $vis $field: paste!{[<$field:camel>]},
-            }
-        } $($rest)*);
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Caches {
+    #[serde(with = "humantime_serde")]
+    pub folders: Duration,
+    #[serde(with = "humantime_serde")]
+    pub files: Duration,
+}
 
-    (@parse $name:ident { struct_attrs: [$(#[$struct_attrs:meta])*] fields: { $($out:tt)* } }
-        $(#[$attrs:meta])* $vis:vis $field:ident : { $($sub:tt)* }
-    ) => {
-        config!(@gen_struct [$(#[$struct_attrs])*] $vis $field { $($sub)* });
-        config!(@parse $name {
-            struct_attrs: [$(#[$struct_attrs])*]
-            fields: {
-                $($out)*
-                $(#[$attrs])*
-                $vis $field: paste!{[<$field:camel>]},
-            }
-        });
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Share {
+    #[serde(with = "humantime_serde")]
+    pub code_ttl: Duration,
+}
 
-    (@parse $name:ident { struct_attrs: [$(#[$struct_attrs:meta])*] fields: { $($out:tt)* } }
-        $(#[$attrs:meta])* $vis:vis $field:ident : $ty:ty , $($rest:tt)*
-    ) => {
-        config!(@parse $name {
-            struct_attrs: [$(#[$struct_attrs])*]
-            fields: {
-                $($out)*
-                $(#[$attrs])*
-                $vis $field: $ty,
-            }
-        } $($rest)*);
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Redis {
+    pub url: String,
+}
 
-    (@parse $name:ident { struct_attrs: [$(#[$struct_attrs:meta])*] fields: { $($out:tt)* } }
-        $(#[$attrs:meta])* $vis:vis $field:ident : $ty:ty
-    ) => {
-        config!(@parse $name {
-            struct_attrs: [$(#[$struct_attrs])*]
-            fields: {
-                $($out)*
-                $(#[$attrs])*
-                $vis $field: $ty,
-            }
-        });
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Rabbitmq {
+    pub url: Option<String>,
+    pub exchange: String,
+}
 
-    (
-        $(#[$struct_attrs:meta])*
-        $vis:vis $name:ident { $($body:tt)* }
-    ) => {
-        config!(@parse $name { struct_attrs: [$(#[$struct_attrs])*] fields: {} } $($body)*);
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Limits {
+    pub max_filesize: Byte,
+    pub max_files_per_folder: u32,
+    pub max_folder_size: Byte,
+}
 
-    (
-        $(#[$struct_attrs:meta])*
-        $($body:tt)*
-    ) => {
-        config!(@parse Struct { struct_attrs: [$(#[$struct_attrs])*] fields: {} } $($body)*);
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Storage {
+    pub access_key: SecretString,
+    pub secret_key: SecretString,
+    pub bucket: String,
+    pub region: String,
+    pub endpoint_url: Option<String>,
+    pub force_path_style: Option<bool>,
+}
 
-    (@parse $($rest:tt)*) => {
-        compile_error!("Invalid syntax inside config! macro. Check for missing colons or commas.");
-    };
+#[derive(Debug, Clone, Deserialize)]
+pub struct Db {
+    pub postgres_url: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -129,52 +103,6 @@ impl From<&CorsOrigins> for AllowOrigin {
             CorsOrigins::Single(origin) => match_origins(&[origin]),
             CorsOrigins::List(origins) => match_origins(origins),
         }
-    }
-}
-
-config! {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub Config {
-        pub cors: CorsOrigins,
-        pub jwt: {
-            #[serde(with = "humantime_serde")]
-            pub expires: Duration,
-            pub secret: SecretString,
-        },
-        pub caches: {
-            #[serde(with = "humantime_serde")]
-            pub folders: Duration,
-            #[serde(with = "humantime_serde")]
-            pub files: Duration,
-        },
-        pub share: {
-            #[serde(with = "humantime_serde")]
-            pub code_ttl: Duration,
-        },
-        pub redis: {
-            pub url: String
-        },
-        pub rabbitmq: {
-            pub url: Option<String>,
-            pub exchange: String,
-        },
-        pub limits: {
-            pub max_filesize: Byte,
-            pub max_files_per_folder: u32,
-            pub max_folder_size: Byte
-        },
-        pub storage: {
-            pub access_key: SecretString,
-            pub secret_key: SecretString,
-            pub bucket: String,
-            pub region: String,
-            pub endpoint_url: Option<String>,
-            pub force_path_style: Option<bool>
-        },
-        pub db: {
-            pub postgres_url: String,
-        },
     }
 }
 

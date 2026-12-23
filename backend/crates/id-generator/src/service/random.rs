@@ -1,8 +1,8 @@
 use crate::service::IdGeneratorService;
 use domain::models::{files, folders};
 use rand::distr::Alphanumeric;
-use rand::prelude::IteratorRandom;
 use rand::{RngExt, rng};
+use std::array;
 use tinystr::TinyAsciiStr;
 use uuid::Uuid;
 
@@ -11,11 +11,11 @@ pub struct RandomIdGeneratorService;
 
 impl IdGeneratorService for RandomIdGeneratorService {
     fn next_public_folder_id(&self) -> folders::PublicId {
-        folders::PublicId::new(fill_tinystr())
+        folders::PublicId::new(random_tinystr())
     }
 
     fn next_public_file_id(&self) -> files::PublicId {
-        files::PublicId::new(fill_tinystr())
+        files::PublicId::new(random_tinystr())
     }
 
     fn next_file_storage_path(&self) -> files::StoragePath {
@@ -23,11 +23,9 @@ impl IdGeneratorService for RandomIdGeneratorService {
     }
 }
 
-fn fill_tinystr<const N: usize>() -> TinyAsciiStr<N> {
-    let mut buf = [0u8; N];
-    rng()
-        .sample_iter(Alphanumeric)
-        .take(N)
-        .sample_fill(&mut rng(), &mut buf);
-    unsafe { TinyAsciiStr::<N>::try_from_raw(buf).unwrap_unchecked() }
+fn random_tinystr<const N: usize>() -> TinyAsciiStr<N> {
+    let mut rng = rng();
+    let bytes = array::from_fn(|_| rng.sample(Alphanumeric));
+
+    TinyAsciiStr::try_from_raw(bytes).expect("alphanumeric characters are ASCII")
 }

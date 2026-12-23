@@ -1,10 +1,9 @@
-#![feature(min_specialization, impl_trait_in_assoc_type)]
+#![feature(impl_trait_in_assoc_type)]
 
 use crate::config::{CONFIG, Db, Redis, Storage};
 use crate::schema::api::folder::v1::files_service_server::FilesServiceServer;
 use crate::schema::api::folder::v1::folder_service_server::FolderServiceServer;
 use crate::schema::api::folder::v1::share_service_server::ShareServiceServer;
-use crate::sealed::Leaked;
 use crate::v1::files::BasicGrpcFilesService;
 use crate::v1::folder::BasicGrpcFolderService;
 use crate::v1::share::BasicGrpcShareService;
@@ -22,10 +21,8 @@ use id_generator::service::random::RandomIdGeneratorService;
 use sea_orm::{Database, DatabaseConnection, DbErr};
 use sea_orm_migration::migrator::MigratorTrait;
 use secrecy::ExposeSecret;
-use share::service::DynShareSyncService;
+use share::service::ShareEvent;
 use share::service::basic::BasicShareService;
-use share::service::basic::sync::basic::LocalShareSyncService;
-use share::service::basic::sync::rabbitmq::RabbitMQShareSyncService;
 use tonic::codegen::http::{HeaderName, Method, header};
 use tonic::transport::Server;
 use tonic_web::GrpcWebLayer;
@@ -34,10 +31,12 @@ use tracing::info;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
-use updates::service::DynUpdatesService;
-use updates::service::basic::LocalUpdatesService;
-use updates::service::rabbitmq::RabbitMQUpdatesService;
-use upload::service::basic::{BasicUploadService, LimitsBuilder};
+use updates::service::FolderUpdate;
+use updates::service::basic::BasicUpdatesService;
+use upload::service::basic::{BasicUploadService, Limits};
+use utils::events::local::LocalEventBus;
+use utils::events::rabbitmq::RabbitMQEventBus;
+use utils::events::{Event, EventBus};
 
 pub mod config;
 pub mod schema;
@@ -53,11 +52,8 @@ async fn up_db(config: &Db) -> Result<DatabaseConnection, DbErr> {
     Ok(db)
 }
 
-async fn up_redis(config: &Redis) -> color_eyre::Result<deadpool_redis::Pool> {
-    let cfg = deadpool_redis::Config::from_url(&config.url);
-    let builder = cfg.builder()?.runtime(Runtime::Tokio1);
-
-    Ok(builder.build()?)
+fn up_redis(config: &Redis) -> color_eyre::Result<deadpool_redis::Pool> {
+    Ok(deadpool_redis::Config::from_url(&config.url).create_pool(Some(Runtime::Tokio1))?)
 }
 
 async fn up_s3_client(config: &Storage) -> aws_sdk_s3::Client {
@@ -99,16 +95,23 @@ fn tracing() {
         .init()
 }
 
-mod sealed {
-    /// Leaking self due to this will alive all runtime time
-    pub trait Leaked {
-        fn leaked(self) -> &'static Self;
-    }
+/// Services live until the process exits, so they are leaked to be shared by reference
+fn leak<T>(value: T) -> &'static T {
+    Box::leak(Box::new(value))
+}
 
-    impl<T> Leaked for T {
-        fn leaked(self) -> &'static Self {
-            Box::leak(Box::new(self))
-        }
+/// Events go through RabbitMQ if there is more than one instance
+fn event_bus<E: Event>(
+    rabbitmq: Option<&Connection>,
+    routing_prefix: &'static str,
+) -> &'static dyn EventBus<E> {
+    match rabbitmq {
+        Some(connection) => leak(RabbitMQEventBus::new(
+            CONFIG.rabbitmq.exchange.clone(),
+            connection.clone(),
+            routing_prefix,
+        )),
+        None => leak(LocalEventBus::default()),
     }
 }
 
@@ -135,43 +138,41 @@ async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     tracing();
 
-    let db = up_db(&CONFIG.db).await?.leaked();
-    let redis = up_redis(&CONFIG.redis).await?.leaked();
+    let db = leak(up_db(&CONFIG.db).await?);
+    let redis = leak(up_redis(&CONFIG.redis)?);
     info!("Redis connected");
     let rabbitmq = up_rabbitmq()
         .await?
         .inspect(|_| info!("RabbitMQ connected"));
 
-    let updates_service: &dyn DynUpdatesService = if let Some(ref conn) = rabbitmq {
-        RabbitMQUpdatesService::new(CONFIG.rabbitmq.exchange.clone(), conn.clone()).leaked()
-    } else {
-        LocalUpdatesService::new(100).leaked()
-    };
+    let updates_service = leak(BasicUpdatesService::new(event_bus::<FolderUpdate>(
+        rabbitmq.as_ref(),
+        "folders",
+    )));
 
-    let token_service =
-        JwtTokenService::new(CONFIG.jwt.expires, CONFIG.jwt.secret.expose_secret()).leaked();
+    let token_service = leak(JwtTokenService::new(
+        CONFIG.jwt.expires,
+        CONFIG.jwt.secret.expose_secret(),
+    ));
 
-    let files_storage = S3FilesStorage::new(
+    let files_storage = leak(S3FilesStorage::new(
         up_s3_client(&CONFIG.storage).await,
-        CONFIG.storage.bucket.clone().into(),
-    )
-    .leaked();
+        CONFIG.storage.bucket.clone(),
+    ));
 
-    let files_service = BasicFilesService::new(
+    let files_service = leak(BasicFilesService::new(
         files_storage,
         Cache::new(redis, db, CONFIG.caches.files.as_secs() as _),
         RandomIdGeneratorService,
         updates_service,
-    )
-    .leaked();
+    ));
 
-    let folders_service = BasicFoldersService::new(
+    let folders_service = leak(BasicFoldersService::new(
         Cache::new(redis, db, CONFIG.caches.folders.as_secs() as _),
         files_service,
         RandomIdGeneratorService,
         updates_service,
-    )
-    .leaked();
+    ));
 
     let download_service = BasicDownloadService::new(files_service, folders_service);
 
@@ -181,27 +182,20 @@ async fn main() -> color_eyre::Result<()> {
         token_service,
         updates_service,
         redis,
-        LimitsBuilder::default()
-            .max_filesize(CONFIG.limits.max_filesize.as_u64())
-            .max_files_per_folder(CONFIG.limits.max_files_per_folder)
-            .max_folder_size(CONFIG.limits.max_folder_size.as_u64())
-            .max_chunk_size(1024 * 1024 * 6) // 6 MB, at least 5 required by S3
-            .build()?,
+        Limits {
+            max_filesize: CONFIG.limits.max_filesize.as_u64(),
+            max_files_per_folder: CONFIG.limits.max_files_per_folder,
+            max_folder_size: CONFIG.limits.max_folder_size.as_u64(),
+            max_chunk_size: 6 * 1024 * 1024, // at least 5 MB required by S3
+        },
     );
-
-    let share_sync_service: &dyn DynShareSyncService = if let Some(ref conn) = rabbitmq {
-        RabbitMQShareSyncService::new(CONFIG.rabbitmq.exchange.clone(), conn.clone()).leaked()
-    } else {
-        LocalShareSyncService::new().leaked()
-    };
 
     let share_service = BasicShareService::new(
         redis,
         folders_service,
         CONFIG.share.code_ttl,
-        share_sync_service,
-    )
-    .leaked();
+        event_bus::<ShareEvent>(rabbitmq.as_ref(), "share"),
+    );
 
     Server::builder()
         .accept_http1(true)

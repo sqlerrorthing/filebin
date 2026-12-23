@@ -1,4 +1,4 @@
-use crate::schema::ServiceErrorExt;
+use crate::schema::ResultExt;
 use crate::schema::api::folder::v1::folder_update::Update;
 use crate::schema::api::folder::v1::{
     Algorithm, CodeRotatedEvent, EncryptedBlobs, EncryptedKeyReceivedEvent, EncryptedVault,
@@ -6,16 +6,15 @@ use crate::schema::api::folder::v1::{
     FolderToken, NewFile, ReceiverJoinedEvent, SessionConnectedEvent, Version, share_event,
 };
 use crate::schema::api::google;
-use chrono::{Datelike, Timelike};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use domain::models;
 use pbjson_types::Empty;
-use sea_orm::prelude::DateTimeUtc;
-use std::error::Error;
-use std::str::FromStr;
+use share::service::ShareEvent;
 use std::time::Duration;
 use thiserror::Error;
 use tinystr::{TinyStr8, TinyStr16};
 use tonic::Status;
+use updates::service::FolderUpdateKind;
 
 impl From<models::folders::PublicId> for FolderId {
     fn from(value: models::folders::PublicId) -> Self {
@@ -25,55 +24,50 @@ impl From<models::folders::PublicId> for FolderId {
     }
 }
 
-impl From<&updates::service::FolderUpdateKind> for Update {
-    fn from(update: &updates::service::FolderUpdateKind) -> Self {
-        use updates::service::FolderUpdateKind;
-
+impl From<FolderUpdateKind> for Update {
+    fn from(update: FolderUpdateKind) -> Self {
         match update {
-            FolderUpdateKind::FileUploaded { file } => Update::NewFile(NewFile {
-                file: file.clone().into(),
-            }),
+            FolderUpdateKind::FileUploaded { file } => {
+                Update::NewFile(NewFile { file: file.into() })
+            }
             FolderUpdateKind::FolderRenamed { new_folder_name } => {
                 Update::FolderNameChanged(FolderNameChanged {
-                    name: new_folder_name.clone().into_inner().into(),
+                    name: new_folder_name.into_inner().into(),
                 })
             }
             FolderUpdateKind::FolderDeleted { .. } => Update::FolderDeleted(Empty {}),
             FolderUpdateKind::FileDeleted { file } => Update::FileDeleted(FileDeleted {
-                file_id: file.public_id.clone().into(),
+                file_id: file.public_id.into(),
             }),
         }
     }
 }
 
-impl From<&share::service::ShareEvent> for share_event::Event {
-    fn from(event: &share::service::ShareEvent) -> Self {
-        use share::service::ShareEvent as SE;
-        use share_event::Event as E;
-
+impl From<ShareEvent> for share_event::Event {
+    fn from(event: ShareEvent) -> Self {
         match event {
-            SE::CodeRotated { code, ttl_seconds } => E::CodeRotated(CodeRotatedEvent {
-                code: code.to_string(),
-                ttl_seconds: *ttl_seconds,
+            ShareEvent::CodeRotated { code, ttl_seconds } => Self::CodeRotated(CodeRotatedEvent {
+                code: code.into_inner(),
+                ttl_seconds,
             }),
-            SE::ReceiverJoined {
+            ShareEvent::ReceiverJoined {
                 receiver_public_key,
-            } => E::ReceiverJoined(ReceiverJoinedEvent {
-                receiver_public_key: receiver_public_key.clone().into_inner(),
+            } => Self::ReceiverJoined(ReceiverJoinedEvent {
+                receiver_public_key: receiver_public_key.into_inner(),
             }),
-            SE::SessionConnected { sender_public_key } => {
-                E::SessionConnected(SessionConnectedEvent {
-                    sender_public_key: sender_public_key.clone().into_inner(),
+            ShareEvent::SessionConnected { sender_public_key } => {
+                Self::SessionConnected(SessionConnectedEvent {
+                    sender_public_key: sender_public_key.into_inner(),
                 })
             }
-            SE::KeyReceived {
+            ShareEvent::KeyReceived {
                 encrypted_folder_key,
                 folder_public_id,
-            } => E::KeyReceived(EncryptedKeyReceivedEvent {
-                encrypted_folder_key: encrypted_folder_key.clone(),
-                folder_id: folder_public_id.clone().into(),
+            } => Self::KeyReceived(EncryptedKeyReceivedEvent {
+                encrypted_folder_key,
+                folder_id: folder_public_id.into(),
             }),
-            SE::SessionClosed => E::SessionClosed(Empty {}),
+            ShareEvent::SessionClosed => Self::SessionClosed(Empty {}),
         }
     }
 }
@@ -106,8 +100,8 @@ impl TryFrom<FileId> for models::files::PublicId {
     }
 }
 
-impl From<DateTimeUtc> for google::r#type::DateTime {
-    fn from(value: DateTimeUtc) -> Self {
+impl From<DateTime<Utc>> for google::r#type::DateTime {
+    fn from(value: DateTime<Utc>) -> Self {
         google::r#type::DateTime {
             year: value.year(),
             month: value.month() as i32,
@@ -145,8 +139,8 @@ impl From<models::folders::Model> for Folder {
         Folder {
             id: value.public_id.into(),
             name: value.encrypted_name.into_inner().into(),
-            created_at: value.created_at.to_utc().into(),
-            expired_at: value.expired_at.map(|exp| exp.to_utc().into()),
+            created_at: value.created_at.into(),
+            expired_at: value.expired_at.map(Into::into),
         }
     }
 }
@@ -231,48 +225,15 @@ impl From<models::files::Model> for FileView {
     }
 }
 
-pub fn prost_duration_to_datetime_duration(duration: prost_types::Duration) -> chrono::Duration {
-    chrono::Duration::seconds(duration.seconds) + chrono::Duration::nanoseconds(duration.nanos as _)
-}
-
 #[derive(Debug, Error)]
-pub enum ConvertDurationError {
-    #[error("the duration is negative")]
-    Negative,
-    #[error("out of range")]
-    OutOfRange,
-}
+#[error("the duration is negative")]
+pub struct NegativeDurationError;
 
-pub fn prost_duration_to_std_duration(
+pub fn to_std_duration(
     duration: pbjson_types::Duration,
-) -> Result<Duration, ConvertDurationError> {
-    if duration.seconds < 0 || duration.nanos < 0 {
-        return Err(ConvertDurationError::Negative);
-    }
-
-    let secs = u64::try_from(duration.seconds).map_err(|_| ConvertDurationError::OutOfRange)?;
-
-    let nanos = u32::try_from(duration.nanos).map_err(|_| ConvertDurationError::OutOfRange)?;
-
-    Ok(Duration::new(secs, nanos))
-}
-
-pub trait FromStrExt: FromStr
-where
-    <Self as FromStr>::Err: Error,
-{
-    fn from_str_or_invalid_argument<'a>(
-        s: &str,
-        value_name: impl Into<Option<&'a str>>,
-    ) -> Result<Self, Status> {
-        let mut msg = "invalid value".to_string();
-
-        if let Some(value_name) = value_name.into() {
-            msg.push_str(&format!(": {value_name}"));
-        }
-
-        Self::from_str(s).ok_or_invalid_argument(msg)
+) -> Result<Duration, NegativeDurationError> {
+    match (duration.seconds.try_into(), duration.nanos.try_into()) {
+        (Ok(seconds), Ok(nanos)) => Ok(Duration::new(seconds, nanos)),
+        _ => Err(NegativeDurationError),
     }
 }
-
-impl<T: FromStr> FromStrExt for T where <Self as FromStr>::Err: Error {}

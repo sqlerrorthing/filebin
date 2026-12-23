@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 service.path = "../service"
 domain.path = "../domain"
-tokio.workspace = true
 bytes.workspace = true
 aws-sdk-s3.workspace = true
 thiserror.workspace = true
@@ -14,14 +13,11 @@ tracing.workspace = true
 id-generator.path = "../id-generator"
 sea-orm = { workspace = true, features = ["with-bigdecimal"] }
 derive-new.workspace = true
-tokio-util = { workspace = true, features = ["futures-io"] }
 aws-smithy-types = "1.5.0"
-aws-smithy-async = "1.2.14"
 cache.path = "../cache"
 storage.path = "../storage"
 futures-core.workspace = true
 futures-util.workspace = true
 updates.path = "../updates"
 serde.workspace = true
-parking_lot.workspace = true
 byte-unit.workspace = true

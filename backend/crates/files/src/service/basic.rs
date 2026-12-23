@@ -1,6 +1,6 @@
 use crate::repository::FilesRepository;
 use crate::service::FilesService;
-use crate::storage::{FilesStorage, HasRawMultipartUploadHandle, IntoRawMultipartUploadHandle};
+use crate::storage::{FilesStorage, MultipartUpload, UploadedPart};
 use byte_unit::Byte;
 use bytes::Bytes;
 use derive_new::new;
@@ -9,10 +9,9 @@ use domain::models::{files, folders};
 use futures_core::Stream;
 use futures_util::TryStreamExt;
 use id_generator::service::IdGeneratorService;
-use std::fmt::Debug;
 use thiserror::Error;
-use tracing::{Level, error, span};
-use updates::service::UpdatesService;
+use tracing::error;
+use updates::service::{FolderUpdateKind, UpdatesService};
 
 #[derive(Clone, Debug, new)]
 pub struct BasicFilesService<FS, FR, IGS, US> {
@@ -60,12 +59,7 @@ where
     US: UpdatesService,
 {
     type Error = Error<FS, FR>;
-    type GetFileStream = impl Stream<Item = Result<Bytes, Self::Error>> + Debug;
-    type MultipartUploadHandle = FS::MultipartUploadHandle;
-
-    fn min_upload_chunk_size(&self) -> i64 {
-        5 * 1024 * 1024
-    }
+    type GetFileStream = impl Stream<Item = Result<Bytes, Self::Error>>;
 
     async fn files_count(&self, folder_id: folders::Id) -> Result<u64, Self::Error> {
         self.files_repository
@@ -125,63 +119,54 @@ where
             .find_file_by_public_id(public_id)
             .await
             .map_err(Error::Repository)?
-            .take_if(|f| f.folder_id == folder_id))
+            .filter(|f| f.folder_id == folder_id))
     }
 
-    async fn initiate_storage_upload(&self) -> Result<Self::MultipartUploadHandle, Self::Error> {
+    async fn initiate_storage_upload(&self) -> Result<MultipartUpload, Self::Error> {
         self.files_storage
             .create_multipart_upload(self.id_generator_service.next_file_storage_path())
             .await
             .map_err(Error::Storage)
     }
 
-    async fn upload_file_chunk<H>(&self, chunk: Bytes, handle: H) -> Result<(), Self::Error>
-    where
-        H: IntoRawMultipartUploadHandle<
-            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
-        >,
-    {
+    async fn upload_file_part(
+        &self,
+        upload: &MultipartUpload,
+        part_number: i32,
+        part: Bytes,
+    ) -> Result<UploadedPart, Self::Error> {
         self.files_storage
-            .upload_part(&handle, chunk)
+            .upload_part(upload, part_number, part)
             .await
             .map_err(Error::Storage)
     }
 
-    async fn complete_multipart_upload<H>(
+    async fn complete_multipart_upload(
         &self,
-        upload_file: UploadFileData,
-        handle: H,
-    ) -> Result<files::Model, Self::Error>
-    where
-        H: IntoRawMultipartUploadHandle<
-            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
-        >,
-    {
-        let storage_path = self
-            .files_storage
-            .complete_multipart_upload(handle)
+        file: UploadFileData,
+        upload: MultipartUpload,
+    ) -> Result<files::Model, Self::Error> {
+        let storage_path = upload.key;
+
+        self.files_storage
+            .complete_multipart_upload(upload)
             .await
             .map_err(Error::Storage)?;
 
         self.save_file(NewFile {
             public_id: self.id_generator_service.next_public_file_id(),
-            folder_id: upload_file.folder_id,
-            data_meta: upload_file.data_meta,
-            meta: upload_file.meta,
+            folder_id: file.folder_id,
+            data_meta: file.data_meta,
+            meta: file.meta,
             storage_path,
-            file_size: upload_file.file_size,
+            file_size: file.file_size,
         })
         .await
     }
 
-    async fn abort_multipart_upload<H>(&self, handle: H) -> Result<(), Self::Error>
-    where
-        H: IntoRawMultipartUploadHandle<
-            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
-        >,
-    {
+    async fn abort_multipart_upload(&self, upload: MultipartUpload) -> Result<(), Self::Error> {
         self.files_storage
-            .abort_multipart_upload(handle)
+            .abort_multipart_upload(upload)
             .await
             .map_err(Error::Storage)
     }
@@ -199,8 +184,6 @@ where
     }
 
     async fn delete_file(&self, file_id: files::Id) -> Result<Option<files::Model>, Self::Error> {
-        let _span = span!(Level::DEBUG, "delete file", file_id = %file_id);
-
         let deleted = self
             .files_repository
             .delete_file(file_id)
@@ -212,7 +195,12 @@ where
                 error!(error = %e, "failed to delete file from storage!")
             }
 
-            self.updates_service.fire_file_deleted(deleted.clone());
+            self.updates_service.fire(
+                deleted.folder_id,
+                FolderUpdateKind::FileDeleted {
+                    file: deleted.clone(),
+                },
+            );
         }
 
         Ok(deleted)
@@ -223,16 +211,12 @@ where
         folder_id: folders::Id,
         public_id: files::PublicId,
     ) -> Result<Option<files::Model>, Self::Error> {
-        if let Some(file) = self
-            .files_repository
-            .find_file_by_public_id(public_id)
-            .await
-            .map_err(Error::Repository)?
-            && file.folder_id == folder_id
+        match self
+            .find_file_by_public_id_in_folder_by_id(folder_id, public_id)
+            .await?
         {
-            self.delete_file(file.id).await
-        } else {
-            Ok(None)
+            Some(file) => self.delete_file(file.id).await,
+            None => Ok(None),
         }
     }
 }

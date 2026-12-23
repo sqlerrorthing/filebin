@@ -1,55 +1,34 @@
-use crate::macros::tiny_str_sea_orm_derive;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use derive_more::{Display, FromStr};
-use domain_macros::Model;
 use nutype::nutype;
 use sea_orm::FromJsonQueryResult;
 use serde::{Deserialize, Serialize};
-use strum_macros::EnumIter;
 use tinystr::TinyAsciiStr;
 
-macro_rules! b64_encoded_exact_size {
-    (
-        $($ident:ident($len:literal))*
-    ) => {
-        $(
-            #[nutype(
-                derive(
-                    Debug,
-                    PartialEq,
-                    Eq,
-                    Clone,
-                    Serialize,
-                    Deserialize,
-                    Hash,
-                    Deref,
-                    Display,
-                    FromStr,
-                ),
-                validate(predicate = |s| {
-                    use base64::{engine::general_purpose, Engine as _};
-
-                    s.len() == $len
-                    && general_purpose::STANDARD.decode(s.as_str()).is_ok()
-                })
-            )]
-            pub struct $ident(TinyAsciiStr<$len>);
-
-            tiny_str_sea_orm_derive!($ident as $len: |s|
-                {
-                    Self::try_new(s)
-                        .map_err(|_| TryGetError::DbErr(DbErr::Type(concat!("expected a base64-encoded string of ", $len, " character from the database").to_string())))?
-                },
-                {
-                    Self::try_new(s).map_err(|_| sea_orm::sea_query::ValueTypeErr)?
-                }
-            );
-        )*
-    };
+fn is_base64_of_len<const N: usize>(s: &TinyAsciiStr<N>) -> bool {
+    s.len() == N && STANDARD.decode(s.as_str()).is_ok()
 }
 
-b64_encoded_exact_size!(IV(16) Tag(24));
+#[nutype(
+    derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, Hash, Deref, Display, FromStr),
+    validate(predicate = is_base64_of_len)
+)]
+pub struct IV(TinyAsciiStr<16>);
 
-#[derive(Display, Debug, Clone, PartialEq, Eq, EnumIter, Serialize, Deserialize, FromStr)]
+#[nutype(
+    derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, Hash, Deref, Display, FromStr),
+    validate(predicate = is_base64_of_len)
+)]
+pub struct Tag(TinyAsciiStr<24>);
+
+#[nutype(
+    const_fn,
+    derive(Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Deref)
+)]
+pub struct Version(i16);
+
+#[derive(Display, Debug, Clone, PartialEq, Eq, Serialize, Deserialize, FromStr)]
 #[from_str(rename_all = "kebab-case")]
 #[display(rename_all = "kebab-case")]
 pub enum EncryptionAlgo {
@@ -57,8 +36,7 @@ pub enum EncryptionAlgo {
     Aes128Gcm,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Model, FromJsonQueryResult)]
-#[model(newtypes(Version(i16)))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, FromJsonQueryResult)]
 pub struct Model {
     pub iv: IV,
     pub tag: Tag,

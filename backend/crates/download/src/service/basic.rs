@@ -6,7 +6,6 @@ use files::service::FilesService;
 use folders::service::FoldersService;
 use futures_core::Stream;
 use futures_util::TryStreamExt;
-use std::fmt::Debug;
 use thiserror::Error;
 
 #[derive(Debug, Clone, new)]
@@ -33,7 +32,7 @@ where
     FoldersS: FoldersService,
 {
     type Error = Error<FilesS, FoldersS>;
-    type DownloadFileByPublicIdsStream = impl Stream<Item = Result<Bytes, Self::Error>> + Debug;
+    type DownloadFileByPublicIdsStream = impl Stream<Item = Result<Bytes, Self::Error>>;
 
     async fn download_file_stream_by_public_ids(
         &self,

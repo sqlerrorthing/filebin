@@ -1,37 +1,30 @@
 use crate::repository::FilesRepository;
 use byte_unit::Byte;
-use domain::{models, persistence};
-use futures_util::FutureExt;
+use domain::models::{files, folders};
+use domain::persistence::files::{ActiveModel, Column, Entity};
 use sea_orm::ExprTrait;
 use sea_orm::prelude::BigDecimal;
 use sea_orm::sea_query::Expr;
 use sea_orm::sea_query::prelude::bigdecimal::ToPrimitive;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QuerySelect, Set,
+    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect, Set,
 };
 
 impl FilesRepository for DatabaseConnection {
     type Error = sea_orm::DbErr;
 
-    async fn files_count(&self, folder_id: models::folders::Id) -> Result<u64, Self::Error> {
-        persistence::files::Entity::find()
-            .filter(persistence::files::Column::FolderId.eq(folder_id))
+    async fn files_count(&self, folder_id: folders::Id) -> Result<u64, Self::Error> {
+        Entity::find()
+            .filter(Column::FolderId.eq(folder_id))
             .count(self)
             .await
     }
 
-    async fn files_size(
-        &self,
-        folder_id: models::folders::Id,
-    ) -> Result<Option<Byte>, Self::Error> {
-        Ok(persistence::files::Entity::find()
-            .filter(persistence::files::Column::FolderId.eq(folder_id))
+    async fn files_size(&self, folder_id: folders::Id) -> Result<Option<Byte>, Self::Error> {
+        Ok(Entity::find()
+            .filter(Column::FolderId.eq(folder_id))
             .select_only()
-            .expr_as(
-                Expr::col(persistence::files::Column::FileSize).sum(),
-                "files_size",
-            )
+            .expr_as(Expr::col(Column::FileSize).sum(), "files_size")
             .into_tuple::<Option<BigDecimal>>()
             .one(self)
             .await?
@@ -41,20 +34,17 @@ impl FilesRepository for DatabaseConnection {
 
     async fn delete_files_from_folder(
         &self,
-        folder_id: models::folders::Id,
-    ) -> Result<Vec<models::files::Model>, Self::Error> {
-        persistence::files::Entity::delete_many()
-            .filter(persistence::files::Column::FolderId.eq(folder_id))
+        folder_id: folders::Id,
+    ) -> Result<Vec<files::Model>, Self::Error> {
+        Entity::delete_many()
+            .filter(Column::FolderId.eq(folder_id))
             .exec_with_returning(self)
             .await
             .map(|res| res.into_iter().map(Into::into).collect())
     }
 
-    async fn delete_file(
-        &self,
-        file_id: models::files::Id,
-    ) -> Result<Option<models::files::Model>, Self::Error> {
-        persistence::files::Entity::delete_by_id(file_id)
+    async fn delete_file(&self, file_id: files::Id) -> Result<Option<files::Model>, Self::Error> {
+        Entity::delete_by_id(file_id)
             .exec_with_returning(self)
             .await
             .map(|opt| opt.map(Into::into))
@@ -62,10 +52,10 @@ impl FilesRepository for DatabaseConnection {
 
     async fn find_file_by_public_id(
         &self,
-        public_id: models::files::PublicId,
-    ) -> Result<Option<models::files::Model>, Self::Error> {
-        persistence::files::Entity::find()
-            .filter(persistence::files::Column::PublicId.eq(public_id))
+        public_id: files::PublicId,
+    ) -> Result<Option<files::Model>, Self::Error> {
+        Entity::find()
+            .filter(Column::PublicId.eq(public_id))
             .one(self)
             .await
             .map(|opt| opt.map(Into::into))
@@ -73,20 +63,17 @@ impl FilesRepository for DatabaseConnection {
 
     async fn list_folder_files(
         &self,
-        folder_id: models::folders::Id,
-    ) -> Result<Vec<models::files::Model>, Self::Error> {
-        persistence::files::Entity::find()
-            .filter(persistence::files::Column::FolderId.eq(folder_id))
+        folder_id: folders::Id,
+    ) -> Result<Vec<files::Model>, Self::Error> {
+        Entity::find()
+            .filter(Column::FolderId.eq(folder_id))
             .all(self)
             .await
             .map(|res| res.into_iter().map(Into::into).collect())
     }
 
-    async fn new_file(
-        &self,
-        new_file: models::files::NewFile,
-    ) -> Result<models::files::Model, Self::Error> {
-        persistence::files::Entity::insert(persistence::files::ActiveModel {
+    async fn new_file(&self, new_file: files::NewFile) -> Result<files::Model, Self::Error> {
+        Entity::insert(ActiveModel {
             public_id: Set(new_file.public_id),
             folder_id: Set(new_file.folder_id),
             data_meta: Set(new_file.data_meta),

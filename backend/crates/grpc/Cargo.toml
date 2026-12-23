@@ -4,15 +4,17 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+tonic-prost = "0.14.6"
+humantime-serde = "1.1.1"
+prost = "0.14.4"
+bytes.workspace = true
 tonic = "0.14.6"
 tonic-web = "0.14.6"
-tonic-prost = "0.14.6"
 tower-http = { version = "0.7.0", features = ["cors"] }
 tracing.workspace = true
 tracing-subscriber = "0.3.23"
 derive-new.workspace = true
 async-trait.workspace = true
-pastey = "0.2.3"
 config_impl = { package = "config", version = "0.15.25", default-features = false, features = ["yaml", "serde_json"] }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
@@ -26,17 +28,12 @@ id-generator.path = "../id-generator"
 auth.path = "../auth"
 domain.path = "../domain"
 chrono.workspace = true
-humantime-serde = "1.1.1"
-prost = "0.14.4"
-prost-types = "0.14.4"
 thiserror.workspace = true
 files.path = "../files"
 tinystr.workspace = true
-bytes.workspace = true
 aws-sdk-s3.workspace = true
 aws-config = "1.8.18"
 byte-unit.workspace = true
-tokio-util.workspace = true
 deadpool-redis = { workspace = true, features = ["rt_tokio_1"] }
 storage.path = "../storage"
 cache.path = "../cache"
@@ -48,6 +45,7 @@ download.path = "../download"
 upload.path = "../upload"
 updates.path = "../updates"
 share.path = "../share"
+utils.path = "../utils"
 amqprs.workspace = true
 wildmatch = "2.6.1"
 

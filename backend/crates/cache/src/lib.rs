@@ -1,7 +1,6 @@
-use derive_builder::Builder;
 use derive_new::new;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use std::any::type_name;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,16 +18,12 @@ struct InflightLoad {
     stale: AtomicBool,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Cached<T>(pub Option<T>);
-
-#[derive(Debug, Clone, Builder, new)]
+#[derive(Debug, Clone, new)]
 pub struct Cache<S: Storage, R> {
     storage: S,
     repository: R,
     ttl: u32,
 
-    #[builder(setter(skip))]
     #[new(default)]
     inflight: Arc<InflightMap>,
 }
@@ -118,7 +113,6 @@ impl<S: Storage, R> Cache<S, R> {
             .inspect_err(|e| error!("failed to cache item in storage: {e}"));
     }
 
-    #[inline(always)]
     async fn fetch_cache<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         self.storage
             .get::<_, T>(key)

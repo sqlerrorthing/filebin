@@ -1,38 +1,35 @@
-pub mod stream;
-pub mod sync;
-
-use crate::service::basic::stream::SessionStream;
-use crate::service::basic::sync::SubscribedSession;
 use crate::service::{
-    CancelSessionError, Code, InitiateSessionError, JoinSessionError, ReceiverPublicKey,
-    SendKeyError, SenderPublicKey, SessionId, ShareEvent, ShareService,
+    Code, InitiateSessionError, JoinSessionError, ReceiverPublicKey, SendKeyError, SenderPublicKey,
+    SessionId, ShareEvent, ShareService,
 };
 use bytes::Bytes;
 use derive_new::new;
 use domain::models;
 use folders::service::FoldersService;
+use futures::StreamExt;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use service::business;
-use service::error::ServiceError;
+use service::error::{OptionExt, ServiceError};
 use std::fmt::Debug;
 use std::time::Duration;
 use storage::Storage;
-use sync::ShareSyncService;
-use sync::basic::LocalShareSyncService;
-use sync::rabbitmq::RabbitMQShareSyncService;
 use thiserror::Error;
 use tokio::spawn;
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
+use utils::events::{EventBus, EventStream, Subscription};
 use uuid::Uuid;
 
+const SESSION_TTL: u32 = 3600;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionState {
-    pub session_id: SessionId,
-    pub folder_id: models::folders::PublicId,
-    pub sender_public_key: SenderPublicKey,
-    pub receiver_public_key: Option<ReceiverPublicKey>,
-    pub code: Code,
+struct SessionState {
+    session_id: SessionId,
+    folder_id: models::folders::PublicId,
+    sender_public_key: SenderPublicKey,
+    receiver_public_key: Option<ReceiverPublicKey>,
+    code: Code,
 }
 
 #[derive(Debug, Error)]
@@ -48,23 +45,19 @@ where
 }
 
 #[derive(Debug, Clone, new)]
-pub struct BasicShareService<S, FS, SS> {
+pub struct BasicShareService<S, FS, B> {
     storage: S,
     folders_service: FS,
     code_ttl: Duration,
-    sync_service: SS,
+    bus: B,
 }
 
-pub type BasicLocalShareService<S, FS> = BasicShareService<S, FS, LocalShareSyncService>;
-pub type BasicRabbitMQShareService<S, FS> = BasicShareService<S, FS, RabbitMQShareSyncService>;
-
 fn generate_code() -> Code {
-    let mut rng = rand::rng();
-    let code: u32 = rng.random_range(100000..=999999);
+    let code: u32 = rand::rng().random_range(100000..=999999);
     code.to_string().into()
 }
 
-fn session_key(session_id: &SessionId) -> String {
+fn session_key(session_id: SessionId) -> String {
     format!("share:session:{session_id}")
 }
 
@@ -72,25 +65,25 @@ fn code_key(code: &Code) -> String {
     format!("share:code:{code}")
 }
 
-impl<S, FS, SS> BasicShareService<S, FS, SS>
+impl<S, FS, B> BasicShareService<S, FS, B>
 where
     S: Storage,
-    FS: FoldersService,
-    SS: ShareSyncService,
+    FS: FoldersService + Clone,
+    B: EventBus<ShareEvent> + Clone,
 {
     async fn save_session(&self, state: &SessionState) -> Result<(), Error<S, FS>> {
         self.storage
-            .set(&session_key(&state.session_id), state, 3600)
+            .set(session_key(state.session_id), state, SESSION_TTL)
             .await
             .map_err(Error::Storage)
     }
 
     async fn get_session(
         &self,
-        session_id: &SessionId,
+        session_id: SessionId,
     ) -> Result<Option<SessionState>, Error<S, FS>> {
         self.storage
-            .get(&session_key(session_id))
+            .get(session_key(session_id))
             .await
             .map_err(Error::Storage)
     }
@@ -101,14 +94,14 @@ where
         session_id: SessionId,
     ) -> Result<(), Error<S, FS>> {
         self.storage
-            .set(&code_key(code), &session_id, self.code_ttl.as_secs() as u32)
+            .set(code_key(code), &session_id, self.code_ttl.as_secs() as u32)
             .await
             .map_err(Error::Storage)
     }
 
     async fn get_session_id_by_code(&self, code: &Code) -> Result<Option<SessionId>, Error<S, FS>> {
         self.storage
-            .get::<_, SessionId>(&code_key(code))
+            .get(code_key(code))
             .await
             .map_err(Error::Storage)
     }
@@ -116,159 +109,185 @@ where
     /// Returns whether the code was still valid
     async fn delete_code_mapping(&self, code: &Code) -> Result<bool, Error<S, FS>> {
         self.storage
-            .delete(&code_key(code))
+            .delete(code_key(code))
             .await
             .map_err(Error::Storage)
     }
 
-    async fn cancel_session_internal(&self, session_id: &SessionId) -> Result<(), Error<S, FS>> {
-        let session = match self.get_session(session_id).await? {
-            Some(s) => s,
-            None => {
-                self.sync_service.session_closed(*session_id);
-                let _ = self.storage.delete(&session_key(session_id)).await;
-                return Ok(());
-            }
+    fn publish_code(&self, session_id: SessionId, code: Code) {
+        self.bus.publish(
+            session_id,
+            ShareEvent::CodeRotated {
+                code,
+                ttl_seconds: self.code_ttl.as_secs() as i32,
+            },
+        );
+    }
+
+    /// Replaces the session code, returning the new one.
+    /// Returns None if the session no longer needs a code
+    async fn rotate_code(
+        &self,
+        session_id: SessionId,
+        old_code: &Code,
+    ) -> Result<Option<Code>, Error<S, FS>> {
+        let Some(mut session) = self.get_session(session_id).await? else {
+            return Ok(None);
         };
 
-        _ = self.delete_code_mapping(&session.code).await;
-        self.storage
-            .delete(&session_key(session_id))
-            .await
-            .map_err(Error::Storage)?;
+        if session.receiver_public_key.is_some() {
+            return Ok(None);
+        }
 
-        self.sync_service
-            .broadcast_event(*session_id, ShareEvent::SessionClosed);
-        self.sync_service.session_closed(*session_id);
+        _ = self.delete_code_mapping(old_code).await;
+
+        let code = generate_code();
+        session.code = code.clone();
+        self.save_session(&session).await?;
+        self.set_code_mapping(&code, session_id).await?;
+        self.publish_code(session_id, code.clone());
+
+        Ok(Some(code))
+    }
+
+    fn spawn_code_rotation(&self, session_id: SessionId, mut code: Code, stop: CancellationToken) {
+        let this = self.clone();
+        spawn(async move {
+            while stop
+                .run_until_cancelled(sleep(this.code_ttl))
+                .await
+                .is_some()
+            {
+                match this.rotate_code(session_id, &code).await {
+                    Ok(Some(new_code)) => code = new_code,
+                    _ => break,
+                }
+            }
+        });
+    }
+
+    fn stop_code_rotation(&self, session_id: SessionId) {
+        if let Some(rotation) = self.bus.state(&session_id) {
+            rotation.cancel();
+        }
+    }
+
+    async fn close_session(&self, session_id: SessionId) -> Result<(), Error<S, FS>> {
+        self.stop_code_rotation(session_id);
+
+        if let Some(session) = self.get_session(session_id).await? {
+            _ = self.delete_code_mapping(&session.code).await;
+            self.storage
+                .delete(session_key(session_id))
+                .await
+                .map_err(Error::Storage)?;
+
+            self.bus.publish(session_id, ShareEvent::SessionClosed);
+        }
+
+        self.bus.close(&session_id);
 
         Ok(())
     }
+
+    /// Closes the session when the stream is dropped
+    fn close_on_drop(
+        &self,
+        session_id: SessionId,
+        events: EventStream<ShareEvent>,
+    ) -> EventStream<ShareEvent> {
+        let guard = SessionGuard {
+            service: self.clone(),
+            session_id,
+        };
+
+        Box::pin(events.inspect(move |_| {
+            let _guard = &guard;
+        }))
+    }
 }
 
-impl<S, FS, SS> ShareService for BasicShareService<S, FS, SS>
+struct SessionGuard<S, FS, B>
 where
     S: Storage,
     FS: FoldersService + Clone,
-    SS: ShareSyncService + Clone,
+    B: EventBus<ShareEvent> + Clone,
+{
+    service: BasicShareService<S, FS, B>,
+    session_id: SessionId,
+}
+
+impl<S, FS, B> Drop for SessionGuard<S, FS, B>
+where
+    S: Storage,
+    FS: FoldersService + Clone,
+    B: EventBus<ShareEvent> + Clone,
+{
+    fn drop(&mut self) {
+        let service = self.service.clone();
+        let session_id = self.session_id;
+        spawn(async move {
+            _ = service.close_session(session_id).await;
+        });
+    }
+}
+
+impl<S, FS, B> ShareService for BasicShareService<S, FS, B>
+where
+    S: Storage,
+    FS: FoldersService + Clone,
+    B: EventBus<ShareEvent> + Clone,
 {
     type Error = Error<S, FS>;
-    type ShareStream = SessionStream<SS::ShareStream, S, FS, SS>;
 
     async fn initiate_session(
         &self,
         folder_id: models::folders::PublicId,
         public_key: SenderPublicKey,
-    ) -> Result<(SessionId, Self::ShareStream), ServiceError<InitiateSessionError, Self::Error>>
+    ) -> Result<(SessionId, EventStream<ShareEvent>), ServiceError<InitiateSessionError, Self::Error>>
     {
-        let folder = match self
+        let folder = self
             .folders_service
             .find_folder_by_public_id(folder_id)
             .await
             .map_err(Error::Folders)?
-        {
-            Some(f) => f,
-            None => return Err(business!(InitiateSessionError::FolderNotFound)),
-        };
+            .ok_or_business(InitiateSessionError::FolderNotFound)?;
 
         let session_id = Uuid::now_v7().into();
         let code = generate_code();
 
-        let state = SessionState {
+        self.save_session(&SessionState {
             session_id,
             folder_id: folder.public_id,
             sender_public_key: public_key,
             receiver_public_key: None,
             code: code.clone(),
-        };
-
-        self.save_session(&state).await?;
+        })
+        .await?;
         self.set_code_mapping(&code, session_id).await?;
 
-        self.sync_service.session_created(session_id);
-        let SubscribedSession {
-            stream: inner_stream,
-            code_rotate_cancel,
-        } = self.sync_service.subscribe_session(session_id);
+        let Subscription { events, state } = self.bus.subscribe(session_id);
+        self.publish_code(session_id, code.clone());
+        self.spawn_code_rotation(session_id, code, state);
 
-        let ttl_secs = self.code_ttl.as_secs() as i32;
-        self.sync_service.broadcast_event(
-            session_id,
-            ShareEvent::CodeRotated {
-                code: code.clone(),
-                ttl_seconds: ttl_secs,
-            },
-        );
-
-        let this = self.clone();
-        let session_id_cloned = session_id;
-        let code_ttl = self.code_ttl;
-        spawn(async move {
-            let mut current_code = code;
-            loop {
-                tokio::select! {
-                    _ = sleep(code_ttl) => {
-                        let mut session = match this.get_session(&session_id_cloned).await {
-                            Ok(Some(s)) => s,
-                            _ => break,
-                        };
-
-                        if session.receiver_public_key.is_some() {
-                            break;
-                        }
-
-                        _ = this.delete_code_mapping(&current_code).await;
-
-                        let new_code = generate_code();
-                        session.code = new_code.clone();
-
-                        if this.save_session(&session).await.is_err() {
-                            break;
-                        }
-                        if this
-                            .set_code_mapping(&new_code, session_id_cloned)
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-
-                        current_code = new_code.clone();
-                        this.sync_service.broadcast_event(
-                            session_id_cloned,
-                            ShareEvent::CodeRotated {
-                                code: new_code,
-                                ttl_seconds: code_ttl.as_secs() as i32,
-                            },
-                        );
-                    }
-                    _ = code_rotate_cancel.cancelled() => {
-                        break;
-                    }
-                }
-            }
-        });
-
-        let stream = SessionStream {
-            inner: inner_stream,
-            service: self.clone(),
-            session_id,
-        };
-
-        Ok((session_id, stream))
+        Ok((session_id, self.close_on_drop(session_id, events)))
     }
 
     async fn join_session(
         &self,
         code: Code,
-        receiver_pk: ReceiverPublicKey,
-    ) -> Result<(SessionId, Self::ShareStream), ServiceError<JoinSessionError, Self::Error>> {
-        let Some(session_id) = self.get_session_id_by_code(&code).await? else {
-            return Err(business!(JoinSessionError::InvalidCode));
-        };
+        receiver_public_key: ReceiverPublicKey,
+    ) -> Result<(SessionId, EventStream<ShareEvent>), ServiceError<JoinSessionError, Self::Error>>
+    {
+        let session_id = self
+            .get_session_id_by_code(&code)
+            .await?
+            .ok_or_business(JoinSessionError::InvalidCode)?;
 
-        let Some(mut session) = self.get_session(&session_id).await? else {
-            return Err(business!(JoinSessionError::SessionNotFound));
-        };
+        let mut session = self
+            .get_session(session_id)
+            .await?
+            .ok_or_business(JoinSessionError::SessionNotFound)?;
 
         // Deletion is atomic, so only one of the concurrent receivers can claim the code
         if !self.delete_code_mapping(&code).await? {
@@ -279,39 +298,26 @@ where
             _ = self.delete_code_mapping(&session.code).await;
         }
 
-        self.sync_service.stop_rotation(session_id); // stops rotation without closing session
+        self.stop_code_rotation(session_id);
 
-        let sender_pk = session.sender_public_key.clone();
-
-        session.receiver_public_key = Some(receiver_pk.clone());
+        session.receiver_public_key = Some(receiver_public_key.clone());
         self.save_session(&session).await?;
 
-        let SubscribedSession {
-            stream: inner_stream,
-            ..
-        } = self.sync_service.subscribe_session(session_id);
-
-        self.sync_service.broadcast_event(
+        let Subscription { events, .. } = self.bus.subscribe(session_id);
+        self.bus.publish(
             session_id,
             ShareEvent::ReceiverJoined {
-                receiver_public_key: receiver_pk,
+                receiver_public_key,
             },
         );
-
-        self.sync_service.broadcast_event(
+        self.bus.publish(
             session_id,
             ShareEvent::SessionConnected {
-                sender_public_key: sender_pk,
+                sender_public_key: session.sender_public_key,
             },
         );
 
-        let stream = SessionStream {
-            inner: inner_stream,
-            service: self.clone(),
-            session_id,
-        };
-
-        Ok((session_id, stream))
+        Ok((session_id, self.close_on_drop(session_id, events)))
     }
 
     async fn send_key(
@@ -319,11 +325,12 @@ where
         session_id: SessionId,
         folder_key: Bytes,
     ) -> Result<(), ServiceError<SendKeyError, Self::Error>> {
-        let Some(session) = self.get_session(&session_id).await? else {
-            return Err(business!(SendKeyError::SessionNotFound));
-        };
+        let session = self
+            .get_session(session_id)
+            .await?
+            .ok_or_business(SendKeyError::SessionNotFound)?;
 
-        self.sync_service.broadcast_event(
+        self.bus.publish(
             session_id,
             ShareEvent::KeyReceived {
                 encrypted_folder_key: folder_key,
@@ -331,18 +338,6 @@ where
             },
         );
 
-        Ok(())
-    }
-
-    async fn cancel_session(
-        &self,
-        session_id: SessionId,
-    ) -> Result<(), ServiceError<CancelSessionError, Self::Error>> {
-        let Some(session) = self.get_session(&session_id).await? else {
-            return Err(business!(CancelSessionError::SessionNotFound));
-        };
-
-        self.cancel_session_internal(&session.session_id).await?;
         Ok(())
     }
 }

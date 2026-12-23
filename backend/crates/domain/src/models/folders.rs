@@ -1,29 +1,29 @@
+use super::encrypted_blobs;
+use crate::macros::{column_newtype, public_id};
 use chrono::{DateTime, Utc};
-use domain_macros::Model;
+use nutype::nutype;
 use sea_orm::FromJsonQueryResult;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Model)]
-#[model(
-    newtypes(
-        Id(i64),
-        PublicId(tinystr::TinyAsciiStr<8>),
+column_newtype!(Id(i64));
+public_id!(PublicId(8));
 
-        #[derive(FromJsonQueryResult)]
-        FolderName(super::super::encrypted_blobs::Model)
-    ),
-    inputs(
-        NewFolder(
-            public_id,
-            ..FolderName as encrypted_name,
-            expired_at
-        ),
-    )
-)]
+#[derive(FromJsonQueryResult)]
+#[nutype(derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, Deref, AsRef))]
+pub struct FolderName(encrypted_blobs::Model);
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Model {
     pub id: Id,
     pub public_id: PublicId,
     pub encrypted_name: FolderName,
     pub expired_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewFolder {
+    pub public_id: PublicId,
+    pub encrypted_name: FolderName,
+    pub expired_at: Option<DateTime<Utc>>,
 }
