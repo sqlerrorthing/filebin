@@ -72,6 +72,14 @@ pub trait FilesService {
             Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
         >;
 
+    /// Aborts the initiated upload, removing already uploaded chunks from the storage
+    #[result]
+    async fn abort_multipart_upload<H>(&self, handle: H)
+    where
+        H: IntoRawMultipartUploadHandle<
+            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
+        >;
+
     #[result]
     async fn get_file_by_storage_path(
         &self,

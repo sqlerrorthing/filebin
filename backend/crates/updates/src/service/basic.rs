@@ -19,18 +19,13 @@ pub struct LocalUpdatesService {
 }
 
 impl LocalUpdatesService {
-    fn get_or_create_folders_channel(
-        &self,
-        folder_id: folders::Id,
-    ) -> broadcast::Sender<Arc<FolderUpdate>> {
+    fn subscribe_channel(&self, folder_id: folders::Id) -> broadcast::Receiver<Arc<FolderUpdate>> {
         let mut map = self.folders_channels.lock();
-        if let Some(sender) = map.get(&folder_id) {
-            return sender.clone();
-        }
+        map.retain(|_, sender| sender.receiver_count() > 0);
 
-        let (sender, _) = broadcast::channel(self.channel_capacity);
-        map.insert(folder_id, sender.clone());
-        sender
+        map.entry(folder_id)
+            .or_insert_with(|| broadcast::channel(self.channel_capacity).0)
+            .subscribe()
     }
 
     fn get_channel(&self, folder_id: folders::Id) -> Option<broadcast::Sender<Arc<FolderUpdate>>> {
@@ -60,8 +55,7 @@ impl UpdatesService for LocalUpdatesService {
     type FoldersUpdateStream = impl Stream<Item = Arc<FolderUpdate>> + Debug;
 
     fn subscribe_folder(&self, folder_id: folders::Id) -> Self::FoldersUpdateStream {
-        let sender = self.get_or_create_folders_channel(folder_id);
-        let receiver = sender.subscribe();
+        let receiver = self.subscribe_channel(folder_id);
 
         DebugStream::new(BroadcastStream::new(receiver).filter_map(|res| async move { res.ok() }))
     }

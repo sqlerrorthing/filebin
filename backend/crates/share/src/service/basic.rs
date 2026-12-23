@@ -113,9 +113,12 @@ where
             .map_err(Error::Storage)
     }
 
-    async fn delete_code_mapping(&self, code: &Code) -> Result<(), Error<S, FS>> {
-        _ = self.storage.delete(&code_key(code)).await;
-        Ok(())
+    /// Returns whether the code was still valid
+    async fn delete_code_mapping(&self, code: &Code) -> Result<bool, Error<S, FS>> {
+        self.storage
+            .delete(&code_key(code))
+            .await
+            .map_err(Error::Storage)
     }
 
     async fn cancel_session_internal(&self, session_id: &SessionId) -> Result<(), Error<S, FS>> {
@@ -267,8 +270,15 @@ where
             return Err(business!(JoinSessionError::SessionNotFound));
         };
 
-        _ = self.delete_code_mapping(&code).await;
-        _ = self.delete_code_mapping(&session.code).await;
+        // Deletion is atomic, so only one of the concurrent receivers can claim the code
+        if !self.delete_code_mapping(&code).await? {
+            return Err(business!(JoinSessionError::InvalidCode));
+        }
+
+        if session.code != code {
+            _ = self.delete_code_mapping(&session.code).await;
+        }
+
         self.sync_service.stop_rotation(session_id); // stops rotation without closing session
 
         let sender_pk = session.sender_public_key.clone();

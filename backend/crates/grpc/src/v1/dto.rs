@@ -172,7 +172,7 @@ impl TryFrom<EncryptedVault> for models::encrypted_vault::Model {
             tag: value
                 .tag
                 .parse()
-                .map_err(|_| Status::invalid_argument("invalid iv"))?,
+                .map_err(|_| Status::invalid_argument("invalid tag"))?,
             ver: models::encrypted_vault::Version::new(value.version.value as _),
             algo: value
                 .algo

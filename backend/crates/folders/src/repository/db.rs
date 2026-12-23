@@ -67,7 +67,7 @@ impl FoldersRepository for DatabaseConnection {
             .await
         {
             Ok(x) => Ok(Some(x.into())),
-            Err(sea_orm::DbErr::RecordNotFound(_)) => Ok(None),
+            Err(sea_orm::DbErr::RecordNotUpdated) => Ok(None),
             Err(err) => Err(err),
         }
     }

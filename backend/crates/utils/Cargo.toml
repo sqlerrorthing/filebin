@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+uuid.workspace = true
 pin-project.workspace = true
 futures.workspace = true
 derive-new.workspace = true

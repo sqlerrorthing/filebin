@@ -3,6 +3,7 @@ use crate::storage::{
     LockRawMultipartUploadHandle,
 };
 use aws_sdk_s3::error::SdkError;
+use aws_sdk_s3::operation::abort_multipart_upload::AbortMultipartUploadError;
 use aws_sdk_s3::operation::complete_multipart_upload::CompleteMultipartUploadError;
 use aws_sdk_s3::operation::create_multipart_upload::CreateMultipartUploadError;
 use aws_sdk_s3::operation::delete_object::DeleteObjectError;
@@ -19,7 +20,7 @@ use domain::models::files;
 use domain::sync::shared_string::SharedString;
 use futures_core::Stream;
 use futures_util::{TryStreamExt, stream};
-use parking_lot::lock_api::{RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::lock_api::RwLockReadGuard;
 use parking_lot::{RawRwLock, RwLock};
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
@@ -46,6 +47,9 @@ pub enum Error {
 
     #[error("complete multipart upload error: {0:?}")]
     CompleteMultipartUpload(#[from] SdkError<CompleteMultipartUploadError>),
+
+    #[error("abort multipart upload error: {0:?}")]
+    AbortMultipartUpload(#[from] SdkError<AbortMultipartUploadError>),
 
     #[error("missing `uplodad_id` after create multipart upload")]
     MissingUploadId,
@@ -142,14 +146,13 @@ impl HasRawMultipartUploadHandle for S3MultipartUploadHandle {
 
 impl LockRawMultipartUploadHandle for S3MultipartUploadHandle {
     type ReadRaw<'a> = RwLockReadGuard<'a, RawRwLock, Self::Raw>;
-    type WriteRaw<'a> = RwLockWriteGuard<'a, RawRwLock, Self::Raw>;
 
     async fn read_raw(&self) -> Option<Self::ReadRaw<'_>> {
         self.inner.as_ref().map(|i| i.inner.read())
     }
 
-    async fn write_raw(&self) -> Option<Self::WriteRaw<'_>> {
-        self.inner.as_ref().map(|i| i.inner.write())
+    async fn with_write<R: Send>(&self, f: impl FnOnce(&mut Self::Raw) -> R + Send) -> Option<R> {
+        self.inner.as_ref().map(|i| f(&mut i.inner.write()))
     }
 }
 
@@ -282,6 +285,28 @@ impl FilesStorage for S3FilesStorage {
         }
 
         Ok(handle_inner.key)
+    }
+
+    async fn abort_multipart_upload<H>(&self, handle: H) -> Result<(), Self::Error>
+    where
+        H: IntoRawMultipartUploadHandle<
+            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
+        >,
+    {
+        let (raw, _) = handle
+            .into_raw()
+            .await
+            .ok_or(Error::MultipartHandlerDropped)?;
+
+        self.client
+            .abort_multipart_upload()
+            .bucket(raw.bucket)
+            .key(format!("{FILES_PREFIX}/{}", raw.key))
+            .upload_id(raw.upload_id)
+            .send()
+            .await?;
+
+        Ok(())
     }
 
     async fn bulk_delete(&self, ids: Vec<files::StoragePath>) -> Result<(), Self::Error> {
