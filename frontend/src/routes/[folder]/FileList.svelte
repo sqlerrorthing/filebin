@@ -17,6 +17,7 @@
     import UploadSummary from "$lib/components/upload/UploadSummary.svelte";
     import DirectoryActions from "./DirectoryActions.svelte";
     import DirectoryUpload from "./DirectoryUpload.svelte";
+    import DownloadAll from "./DownloadAll.svelte";
     import FileTree from "./FileTree.svelte";
     import FileEntry from "./FileEntry.svelte";
     import { decryptBlobAsString } from "$lib/crypt";
@@ -162,6 +163,13 @@
         </div>
 
         {#if files.size > 0}
+            <DownloadAll
+                name={activeFolder.decrypted?.name ||
+                    m["folders.default-name"]()}
+                files={fileTree.allFiles}
+                folderId={id}
+                {key}
+            />
             <FileTree directory={fileTree} getKey={(file) => file.id.value}>
                 {#snippet entry(file)}
                     <FileEntry
@@ -175,7 +183,9 @@
                 {/snippet}
                 {#snippet details(directory)}
                     <DirectoryActions
-                        files={directory.allFiles}
+                        {directory}
+                        folderId={id}
+                        {key}
                         onDelete={ownedRef
                             ? (file) => deleteFile(ownedRef, file.id)
                             : undefined}

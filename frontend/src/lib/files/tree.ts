@@ -13,7 +13,7 @@ export interface TreeDirectory<T> {
  * Splits a path into names. Paths come from the uploader, so empty and
  * relative segments are dropped.
  */
-function splitPath(path: string): string[] {
+export function splitPath(path: string): string[] {
     return path
         .split("/")
         .filter((name) => name !== "" && name !== "." && name !== "..");

@@ -49,7 +49,9 @@
         "full": "Папка заполнена",
         "download-error": "Не удалось скачать файл: {error}",
         "delete-error": "Не удалось удалить файл: {error}",
-        "directory-info": "Файлов: {count} · {size}"
+        "directory-info": "Файлов: {count} · {size}",
+        "download-all": "Скачать всё (ZIP)",
+        "download-zip": "Скачать папку в ZIP"
     },
     "upload": {
         "files": "Файлы",

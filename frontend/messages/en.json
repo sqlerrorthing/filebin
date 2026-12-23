@@ -49,7 +49,9 @@
         "full": "The folder is full",
         "download-error": "Could not download the file: {error}",
         "delete-error": "Could not delete the file: {error}",
-        "directory-info": "Files: {count} · {size}"
+        "directory-info": "Files: {count} · {size}",
+        "download-all": "Download all (ZIP)",
+        "download-zip": "Download the folder as ZIP"
     },
     "upload": {
         "files": "Files",
