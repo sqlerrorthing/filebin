@@ -78,6 +78,7 @@
             "action-hint": "Share this code with the recipient. Waiting for them to join"
         },
         "session": {
+            "closed": "The session was closed",
             "init": "Initializing secure session",
             "connecting": "Connection to session",
             "waiting-sender": "Waiting for sender to confirm",

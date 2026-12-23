@@ -19,17 +19,9 @@ export function useGrpc<Req, Res>(
 
         const controller = new AbortController();
         abortController = controller;
-        const currentSignal = controller.signal;
-
-        if (options?.signal) {
-            options.signal.addEventListener(
-                "abort",
-                () => {
-                    controller.abort(options.signal?.reason);
-                },
-                { once: true }
-            );
-        }
+        const currentSignal = options?.signal
+            ? AbortSignal.any([controller.signal, options.signal])
+            : controller.signal;
 
         const mergedOptions: CallOptions = {
             ...options,
@@ -118,7 +110,9 @@ export function useStreamGrpc<Req, Res>(
 
         const controller = new AbortController();
         abortController = controller;
-        const currentSignal = controller.signal;
+        const currentSignal = options?.signal
+            ? AbortSignal.any([controller.signal, options.signal])
+            : controller.signal;
 
         const mergedOptions: CallOptions = {
             ...options,

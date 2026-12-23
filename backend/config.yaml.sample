@@ -47,7 +47,7 @@ storage:
   # Set via SERVER__STORAGE__ENDPOINT_URL
   # endpoint_url:
 
-  force-path-style: true
+  force_path_style: true
 
 db:
 # Set via SERVER__DB__POSTGRES_URL

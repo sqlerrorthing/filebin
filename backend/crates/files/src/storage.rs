@@ -1,12 +1,12 @@
 use bytes::Bytes;
 use domain::models::files;
 use futures_core::Stream;
-use parking_lot::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use service::service;
 use std::fmt::Debug;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 
 pub mod s3;
 
@@ -48,6 +48,14 @@ pub trait FilesStorage {
             Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
         >;
 
+    /// Aborts the multipart upload, removing all already uploaded parts
+    #[result]
+    async fn abort_multipart_upload<H>(&self, handle: H)
+    where
+        H: IntoRawMultipartUploadHandle<
+            Raw = <Self::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
+        >;
+
     /// Bulk deletes the provided ids
     #[result]
     async fn bulk_delete(&self, ids: Vec<files::StoragePath>);
@@ -72,7 +80,7 @@ impl<T: Send + Sync + Serialize + DeserializeOwned + Debug + Clone + 'static>
 
 macro_rules! lock_impls {
     ($(
-        $ty:ty: (|$read_ty:ty as $read_self:ident| $read:expr, |$write_ty:ty as $write_self:ident| $write:expr), (|$into_self:ident| $into:expr, |$from_raw:ident| $from:expr);
+        $ty:ty: (|$read_ty:ty as $read_self:ident| $read:expr, |$write_self:ident| $write:expr), (|$into_self:ident| $into:expr, |$from_raw:ident| $from:expr);
     )*) => {
         $(
             impl<T: RawMultipartUploadHandle> HasRawMultipartUploadHandle for $ty {
@@ -94,16 +102,18 @@ macro_rules! lock_impls {
 
             impl<T: RawMultipartUploadHandle> LockRawMultipartUploadHandle for $ty {
                 type ReadRaw<'a> = $read_ty;
-                type WriteRaw<'a> = $write_ty;
 
                 async fn read_raw(&self) -> Option<Self::ReadRaw<'_>> {
                     let $read_self = self;
                     Some($read)
                 }
 
-                async fn write_raw(&self) -> Option<Self::WriteRaw<'_>> {
+                async fn with_write<R: Send>(
+                    &self,
+                    f: impl FnOnce(&mut Self::Raw) -> R + Send,
+                ) -> Option<R> {
                     let $write_self = self;
-                    Some($write)
+                    Some(f(&mut $write))
                 }
             }
         )*
@@ -113,7 +123,7 @@ macro_rules! lock_impls {
 lock_impls! {
     RwLock<T>: (
         |RwLockReadGuard<'a, T> as this| this.read(),
-        |RwLockWriteGuard<'a, T> as this| this.write()
+        |this| this.write()
     ), (
         |this| this.into_inner(),
         |raw| Self::new(raw)
@@ -121,7 +131,7 @@ lock_impls! {
 
     Mutex<T>: (
         |MutexGuard<'a, T> as this| this.lock(),
-        |MutexGuard<'a, T> as this| this.lock()
+        |this| this.lock()
     ), (
         |this| this.into_inner(),
         |raw| Self::new(raw)
@@ -151,7 +161,6 @@ pub trait LockRawMultipartUploadHandle:
     HasRawMultipartUploadHandle + Send + Sync + 'static
 {
     type ReadRaw<'a>: 'a + Deref<Target = Self::Raw>;
-    type WriteRaw<'a>: 'a + DerefMut<Target = Self::Raw>;
 
     /// Returns a reference to the raw handle (which might be protected by a mutex guard)
     ///
@@ -160,14 +169,6 @@ pub trait LockRawMultipartUploadHandle:
     ///
     /// Returns None if handle is dropped
     fn read_raw<'a>(&'a self) -> impl Future<Output = Option<Self::ReadRaw<'a>>> + Send + 'a;
-
-    /// Returns a mutable reference to the raw handle (which might be protected by a mutex guard)
-    ///
-    /// This can lock the inner synchronization primitives.
-    /// Prefer using [`with_write`](Self::with_write) for short-lived scopes.
-    ///
-    /// Returns None if handle is dropped
-    fn write_raw<'a>(&'a self) -> impl Future<Output = Option<Self::WriteRaw<'a>>> + Send + 'a;
 
     /// Executes a closure with a borrowed reference to the raw handle,
     /// automatically dropping any internal locks (like mutex guards) immediately afterward
@@ -180,16 +181,17 @@ pub trait LockRawMultipartUploadHandle:
         async move { self.read_raw().await.map(|r| f(r.deref())) }
     }
 
-    /// Executes a closure with a mutable reference to the raw handle,
-    /// automatically dropping any internal locks immediately afterward
+    /// Executes a closure with a mutable reference to the raw handle.
+    ///
+    /// When the returned future resolves, the changes are visible to every
+    /// subsequent read, including handles that keep their state in a remote storage
     ///
     /// Returns `None` if the underlying handle has already been consumed
-    fn with_write<'a, R>(
-        &'a self,
-        f: impl FnOnce(&mut Self::Raw) -> R + Send + 'a,
-    ) -> impl Future<Output = Option<R>> + Send + 'a {
-        async move { self.write_raw().await.map(|mut r| f(r.deref_mut())) }
-    }
+    /// or the changes could not be saved
+    fn with_write<R: Send>(
+        &self,
+        f: impl FnOnce(&mut Self::Raw) -> R + Send,
+    ) -> impl Future<Output = Option<R>> + Send;
 }
 
 pub trait MultipartUploadHandle:

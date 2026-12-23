@@ -21,6 +21,7 @@ use tokio::spawn;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, debug_span, error, info};
+use uuid::Uuid;
 
 pub mod consumer;
 pub mod listener;
@@ -30,6 +31,7 @@ pub mod stream;
 
 #[derive(Debug, Clone)]
 pub struct RabbitMQSync<L: Listener> {
+    instance_id: Uuid,
     local: LocalSessions<L>,
     routing_prefix: Cow<'static, str>,
     publish_tx: UnboundedSender<PublishCmd>,
@@ -82,6 +84,10 @@ impl<L: Listener> RabbitMQSync<L> {
 
         let counts: Arc<Mutex<HashMap<_, usize>>> = Default::default();
 
+        let instance_id = Uuid::now_v7();
+        let local = LocalSessions::new();
+        let local_clone = local.clone();
+
         let conn_publish = connection.clone();
         let exchange_publish = exchange.clone();
 
@@ -131,7 +137,9 @@ impl<L: Listener> RabbitMQSync<L> {
                         .finish();
 
                     let consumer = InstanceRabbitMQConsumer::new(
+                        instance_id,
                         listener_clone,
+                        local_clone,
                         counts_clone,
                         binding_tx_clone,
                     );
@@ -178,7 +186,8 @@ impl<L: Listener> RabbitMQSync<L> {
         });
 
         Self {
-            local: LocalSessions::new(),
+            instance_id,
+            local,
             publish_tx,
             binding_tx,
             routing_prefix,
@@ -233,6 +242,7 @@ impl<L: Listener> RabbitMQSync<L> {
 
         let routing_key = routing_key(self.routing_prefix.as_ref(), &session_id);
         let msg = QueueMessage::<L> {
+            origin: self.instance_id,
             session_id,
             message,
         };

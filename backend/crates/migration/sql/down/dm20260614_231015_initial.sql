@@ -8,3 +8,6 @@ DROP INDEX IF EXISTS idx_files_meta_lookup;
 
 DROP TABLE IF EXISTS files;
 DROP TABLE IF EXISTS folders;
+
+DROP DOMAIN IF EXISTS encryption_version;
+DROP TYPE IF EXISTS encryption_algo;

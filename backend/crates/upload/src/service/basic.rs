@@ -21,10 +21,9 @@ use serde::{Deserialize, Serialize};
 use service::business;
 use service::error::{OptionExt, ResultExt, ServiceError};
 use std::marker::PhantomData;
-use std::ops::{ControlFlow, Deref, DerefMut};
+use std::ops::ControlFlow;
 use storage::{SetTtl, Storage};
 use thiserror::Error;
-use tokio::spawn;
 use tracing::error;
 use updates::service::UpdatesService;
 use uuid::Uuid;
@@ -72,7 +71,7 @@ where
     async fn is_folder_full(
         &self,
         folder_id: models::folders::Id,
-        extended_size: impl Into<Option<usize>>,
+        extended_size: u64,
     ) -> Result<bool, <Self as UploadService>::Error> {
         let files_count = self
             .files_service
@@ -91,9 +90,7 @@ where
             .map_err(Error::Files)?
             .unwrap_or_default();
 
-        let extended_size = extended_size.into().unwrap_or(0);
-
-        Ok(files_size.as_u64() + extended_size as u64 > self.limits.max_folder_size)
+        Ok(files_size.as_u64() + extended_size > self.limits.max_folder_size)
     }
 
     async fn initiate_upload(
@@ -117,10 +114,29 @@ where
             .map_err(Error::Folders)?
             .ok_or_business(InitiateUploadError::FolderNotFound)?;
 
-        (!self.is_folder_full(folder.id, None).await?)
+        (!self.is_folder_full(folder.id, 0).await?)
             .ok_or_business(InitiateUploadError::FolderIsFull)?;
 
         Ok(folder)
+    }
+
+    async fn delete_upload_state(&self, upload_id: &UploadId) {
+        _ = self
+            .storage
+            .bulk_delete([upload_key(upload_id), handle_key(upload_id)])
+            .await
+            .inspect_err(|e| error!("Failed to delete upload state: {e}"));
+    }
+
+    /// Forgets the failed upload and removes its already uploaded chunks
+    async fn discard_upload(&self, handle: UploadHandle<SS, FilesS>) {
+        let upload_id = handle.upload_id.clone();
+
+        if let Err(e) = self.files_service.abort_multipart_upload(handle).await {
+            error!("Failed to abort upload: {e}");
+        }
+
+        self.delete_upload_state(&upload_id).await;
     }
 }
 
@@ -158,6 +174,11 @@ struct StorageSyncUploadHandle<S, R> {
     marker: PhantomData<fn() -> R>,
 }
 
+type UploadHandle<S, FilesS> = StorageSyncUploadHandle<
+    S,
+    <<FilesS as FilesService>::MultipartUploadHandle as HasRawMultipartUploadHandle>::Raw,
+>;
+
 impl<S: Storage, R> Clone for StorageSyncUploadHandle<S, R> {
     fn clone(&self) -> Self {
         Self {
@@ -188,71 +209,28 @@ impl<S: Storage, R: RawMultipartUploadHandle> IntoRawMultipartUploadHandle
     }
 }
 
-struct WriteGuardInner<S: Storage, R: RawMultipartUploadHandle> {
-    inner: R,
-    handle: StorageSyncUploadHandle<S, R>,
-}
-
-struct WriteGuard<'a, S: Storage, R: RawMultipartUploadHandle> {
-    inner: Option<WriteGuardInner<S, R>>,
-    marker: PhantomData<&'a ()>,
-}
-
-impl<S: Storage, R: RawMultipartUploadHandle> Deref for WriteGuard<'_, S, R> {
-    type Target = R;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner.as_ref().unwrap().inner
-    }
-}
-
-impl<S: Storage, R: RawMultipartUploadHandle> DerefMut for WriteGuard<'_, S, R> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner.as_mut().unwrap().inner
-    }
-}
-
-impl<S: Storage, R: RawMultipartUploadHandle> Drop for WriteGuard<'_, S, R> {
-    fn drop(&mut self) {
-        if let Some(inner) = self.inner.take() {
-            spawn(async move {
-                if let Err(e) = inner
-                    .handle
-                    .storage
-                    .set(
-                        handle_key(&inner.handle.upload_id),
-                        &inner.inner,
-                        Some(inner.handle.ttl),
-                    )
-                    .await
-                {
-                    error!("Failed to update handle state: {e}");
-                }
-            });
-        }
-    }
-}
-
 impl<S: Storage, R: RawMultipartUploadHandle> LockRawMultipartUploadHandle
     for StorageSyncUploadHandle<S, R>
 {
     type ReadRaw<'a> = Box<R>;
-    type WriteRaw<'a> = WriteGuard<'a, S, R>;
 
     async fn read_raw<'a>(&'a self) -> Option<Self::ReadRaw<'a>> {
         let handle: R = self.storage.get(handle_key(&self.upload_id)).await.ok()??;
         Some(Box::new(handle))
     }
 
-    async fn write_raw<'a>(&'a self) -> Option<Self::WriteRaw<'a>> {
-        let handle: R = self.storage.get(handle_key(&self.upload_id)).await.ok()??;
-        Some(WriteGuard {
-            inner: Some(WriteGuardInner {
-                inner: handle,
-                handle: self.clone(),
-            }),
-            marker: PhantomData,
-        })
+    async fn with_write<T: Send>(&self, f: impl FnOnce(&mut Self::Raw) -> T + Send) -> Option<T> {
+        let key = handle_key(&self.upload_id);
+        let mut handle: R = self.storage.get(key.clone()).await.ok()??;
+        let result = f(&mut handle);
+
+        self.storage
+            .set(key, &handle, Some(self.ttl))
+            .await
+            .inspect_err(|e| error!("Failed to update handle state: {e}"))
+            .ok()?;
+
+        Some(result)
     }
 }
 
@@ -364,13 +342,7 @@ where
             .map_err(Error::Storage)?
             .ok_or_business(ConsumeChunkError::NotFound)?;
 
-        let cleanup_keys = async |storage: &SS, upload_id: Self::UploadId| {
-            storage
-                .bulk_delete([upload_key(&upload_id), handle_key(&upload_id)])
-                .await
-        };
-
-        let handle = StorageSyncUploadHandle {
+        let handle: UploadHandle<SS, FilesS> = StorageSyncUploadHandle {
             upload_id: upload_id.clone(),
             storage: self.storage.clone(),
             ttl: self.upload_ttl(),
@@ -378,12 +350,15 @@ where
         };
 
         if len as i64 + upload.bytes_received > self.limits.max_filesize as _ {
-            _ = cleanup_keys(&self.storage, upload_id).await;
+            self.discard_upload(handle).await;
             return Err(business!(ConsumeChunkError::FileTooLarge));
         }
 
-        if self.is_folder_full(upload.folder_id, len).await? {
-            _ = cleanup_keys(&self.storage, upload_id).await;
+        if self
+            .is_folder_full(upload.folder_id, upload.bytes_received as u64 + len as u64)
+            .await?
+        {
+            self.discard_upload(handle).await;
             return Err(business!(ConsumeChunkError::FolderIsFull));
         }
 
@@ -393,10 +368,14 @@ where
             .map_err(Error::Storage)?;
 
         if !bytes.is_empty() {
-            self.files_service
+            if let Err(e) = self
+                .files_service
                 .upload_file_chunk(bytes, handle.clone())
                 .await
-                .map_err(Error::Files)?;
+            {
+                self.discard_upload(handle).await;
+                return Err(Error::Files(e).into());
+            }
 
             upload.bytes_received += len as i64;
             self.storage
@@ -409,22 +388,28 @@ where
             (true, None) => Ok(ControlFlow::Continue(())),
             (_, Some(meta)) => {
                 if upload.bytes_received == 0 {
-                    _ = cleanup_keys(&self.storage, upload_id).await;
+                    self.discard_upload(handle).await;
                     return Err(business!(ConsumeChunkError::EmptyChunk));
                 }
 
-                let file = self
+                let file = match self
                     .files_service
-                    .complete_multipart_upload(upload.into_upload_file_data(meta), handle)
+                    .complete_multipart_upload(upload.into_upload_file_data(meta), handle.clone())
                     .await
-                    .map_err(Error::Files)?;
+                {
+                    Ok(file) => file,
+                    Err(e) => {
+                        self.discard_upload(handle).await;
+                        return Err(Error::Files(e).into());
+                    }
+                };
 
-                _ = cleanup_keys(&self.storage, upload_id).await;
+                self.delete_upload_state(&upload_id).await;
                 self.updates_service.fire_file_uploaded(file.clone());
                 Ok(ControlFlow::Break(file))
             }
             (false, None) => {
-                _ = cleanup_keys(&self.storage, upload_id).await;
+                self.discard_upload(handle).await;
                 Err(business!(ConsumeChunkError::InvalidFinalChunk))
             }
         }

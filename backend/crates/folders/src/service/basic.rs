@@ -1,10 +1,10 @@
 use crate::repository::FoldersRepository;
-use crate::service::{FoldersService, RenameFolderError};
+use crate::service::{CreateFolderError, FoldersService, RenameFolderError};
+use chrono::{TimeDelta, Utc};
 use derive_new::new;
 use domain::models::folders;
 use files::service::FilesService;
 use id_generator::service::IdGeneratorService;
-use sea_orm::sea_query::prelude::Utc;
 use service::business;
 use service::error::ServiceError;
 use std::hint::cold_path;
@@ -14,7 +14,8 @@ use tokio::spawn;
 use tracing::{error, info};
 use updates::service::UpdatesService;
 
-const MAX_FOLDER_NAME_SIZE: usize = 32;
+/// Max size of the encrypted name in bytes: 32 characters, up to 4 bytes each in UTF-8
+const MAX_FOLDER_NAME_SIZE: usize = 32 * 4;
 
 #[derive(Debug, Clone, new)]
 pub struct BasicFoldersService<FR, FS, IGS, US> {
@@ -98,7 +99,7 @@ where
     ) -> Result<Option<folders::Model>, ServiceError<RenameFolderError, Self::Error>> {
         match new_name.as_ref().data.len() {
             0 => return Err(business!(RenameFolderError::Empty)),
-            MAX_FOLDER_NAME_SIZE.. => return Err(business!(RenameFolderError::TooLong)),
+            len if len > MAX_FOLDER_NAME_SIZE => return Err(business!(RenameFolderError::TooLong)),
             _ => {}
         };
 
@@ -143,16 +144,35 @@ where
         &self,
         encrypted_name: folders::FolderName,
         expires: Option<Duration>,
-    ) -> Result<folders::Model, Self::Error> {
+    ) -> Result<folders::Model, ServiceError<CreateFolderError, Self::Error>> {
+        match encrypted_name.as_ref().data.len() {
+            0 => return Err(business!(CreateFolderError::EmptyName)),
+            len if len > MAX_FOLDER_NAME_SIZE => {
+                return Err(business!(CreateFolderError::NameTooLong));
+            }
+            _ => {}
+        };
+
+        let expired_at = match expires {
+            Some(expires) => Some(
+                TimeDelta::from_std(expires)
+                    .ok()
+                    .and_then(|expires| Utc::now().checked_add_signed(expires))
+                    .ok_or_else(|| business!(CreateFolderError::InvalidExpiration))?,
+            ),
+            None => None,
+        };
+
         let model = folders::NewFolder {
             public_id: self.id_generator_service.next_public_folder_id(),
             encrypted_name,
-            expired_at: expires.map(|exp| Utc::now() + exp),
+            expired_at,
         };
 
         self.folder_repository
             .new_folder(model)
             .await
             .map_err(Error::Repository)
+            .map_err(Into::into)
     }
 }

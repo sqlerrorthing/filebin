@@ -44,6 +44,7 @@
             }
         } else {
             target.value = values[index];
+            return;
         }
 
         checkCompletion(index + 1);

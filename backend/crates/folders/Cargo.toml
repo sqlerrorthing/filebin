@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+chrono.workspace = true
 service.path = "../service"
 domain.path = "../domain"
 sea-orm.workspace = true
