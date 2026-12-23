@@ -1,40 +1,61 @@
 <script lang="ts">
     import { activeFolder } from "$lib/stores/folder.svelte";
     import { page } from "$app/state";
-    import { folderClient, useGrpc, useStreamGrpc } from "$lib/grpc";
-    import { onMount } from "svelte";
+    import { folderClient, useGrpc } from "$lib/grpc";
+    import { onDestroy, onMount } from "svelte";
     import * as m from "$lib/paraglide/messages";
     import { exportKey, importKeyFromUrlSafe } from "$lib/crypt";
     import ErrorBanner from "$lib/components/error/ErrorBanner.svelte";
-    import { Check, LoaderCircle, Share2 } from "@lucide/svelte";
+    import { Check, Link, LoaderCircle, Share2 } from "@lucide/svelte";
     import ShareModal from "$lib/components/share/ShareModal.svelte";
     import { create } from "@bufbuild/protobuf";
     import {
         DeleteFolderRequestSchema,
         GetFolderRequestSchema,
     } from "$lib/grpc/gen/folder/v1/folder_pb";
-    import { FolderIdSchema } from "$lib/grpc/gen/folder/v1/common_pb";
+    import {
+        type FolderId,
+        FolderIdSchema,
+    } from "$lib/grpc/gen/folder/v1/common_pb";
+    import type { DateTime } from "$lib/grpc/gen/google/type/datetime_pb";
     import { Code, ConnectError } from "@connectrpc/connect";
     import FolderName from "./FolderName.svelte";
     import { goto } from "$app/navigation";
-    import { localizeHref } from "$lib/paraglide/runtime";
+    import { getLocale, localizeHref } from "$lib/paraglide/runtime";
     import FileList from "./FileList.svelte";
     import { uploadStore } from "$lib/stores/upload.svelte";
     import { limitsStore } from "$lib/stores/limits.svelte";
     import Upload from "$lib/components/upload/Upload.svelte";
-    import { Trash } from "@lucide/svelte";
-    import { cn } from "$lib/utils";
+    import ConfirmButton from "$lib/components/ConfirmButton.svelte";
 
     const useGetFolder = useGrpc(folderClient.getFolder);
     const useDeleteFolder = useGrpc(folderClient.deleteFolder);
 
-    const updatesStream = useStreamGrpc(folderClient.updates);
+    /** Pause before the updates stream connects again. */
+    const RECONNECT_DELAY_MS = 3_000;
 
-    let filesCount = $state(0);
+    const updatesController = new AbortController();
+    onDestroy(() => updatesController.abort());
+
     let filesList: FileList | null = $state(null);
+
+    const uploads = $derived(
+        uploadStore.items.filter((u) => u.folderId === activeFolder.id?.value)
+    );
+    const isFull = $derived.by(() => {
+        const limits = limitsStore.data;
+        const usage = activeFolder.usage;
+        return (
+            !!limits &&
+            !!usage &&
+            (usage.files >= limits.maxFilesPerFolder ||
+                usage.bytes >= limits.maxFolderSize)
+        );
+    });
 
     let localLoading = $state(true);
     let localError = $state<string | null>(null);
+    let deleteError = $state<string | null>(null);
 
     const isLoading = $derived(localLoading || activeFolder.isDecrypting);
     const errorMessage = $derived(localError || activeFolder.error);
@@ -46,10 +67,12 @@
 
         if (
             activeFolder.key !== null &&
-            activeFolder?.id?.value === routeFolderId &&
+            activeFolder.id !== null &&
+            activeFolder.id.value === routeFolderId &&
             (await exportKey(activeFolder.key)) === keyString
         ) {
             localLoading = false;
+            listenForUpdates(activeFolder.id);
             return;
         }
 
@@ -78,7 +101,7 @@
             if (useGetFolder.data) {
                 await activeFolder.set(useGetFolder.data, key, undefined);
 
-                startListening().then();
+                listenForUpdates(useGetFolder.data.id!!);
             }
         } catch (e: any) {
             localError = e.message;
@@ -87,31 +110,48 @@
         }
     });
 
-    async function startListening() {
-        if (activeFolder.id === null) return;
+    async function listenForUpdates(id: FolderId) {
+        const { signal } = updatesController;
 
-        for await (const updateMsg of updatesStream.call({
-            id: activeFolder.id,
-        })) {
-            const update = updateMsg.update;
-            switch (update.case) {
-                case "folderDeleted": {
-                    activeFolder.clear();
-                    await goto(localizeHref("/"), { replaceState: true });
-                    break;
-                }
-                case "folderNameChanged": {
-                    break;
-                }
-                case "newFile": {
-                    if (filesList) {
-                        await filesList.addFile(update.value);
+        for (let isFirst = true; !signal.aborted; isFirst = false) {
+            if (!isFirst) {
+                await new Promise((r) => setTimeout(r, RECONNECT_DELAY_MS));
+                if (signal.aborted) return;
+                filesList?.refresh();
+            }
+
+            try {
+                for await (const { update } of folderClient.updates(
+                    { id },
+                    { signal }
+                )) {
+                    switch (update.case) {
+                        case "folderDeleted":
+                            await leaveDeletedFolder();
+                            return;
+                        case "newFile":
+                            if (update.value.file) {
+                                await filesList?.addFile(update.value.file);
+                            }
+                            break;
+                        case "fileDeleted":
+                            filesList?.removeFile(update.value.fileId!!.value);
+                            break;
                     }
-
-                    break;
                 }
+            } catch (e) {
+                if (!signal.aborted) console.error("Updates stream error:", e);
             }
         }
+    }
+
+    async function leaveDeletedFolder() {
+        if (updatesController.signal.aborted) return;
+        updatesController.abort();
+
+        uploadStore.removeAll(routeFolderId!!);
+        activeFolder.clear();
+        await goto(localizeHref("/"), { replaceState: true });
     }
 
     async function deleteFolder() {
@@ -119,70 +159,46 @@
             return;
         }
 
-        localLoading = true;
+        deleteError = null;
 
         try {
-            let resp = await useDeleteFolder.call(
+            const resp = await useDeleteFolder.call(
                 create(DeleteFolderRequestSchema, {
                     ownedFolder: activeFolder.ownedRef,
                 })
             );
 
-            if (resp) {
-                activeFolder.clear();
-                await goto(localizeHref("/"), { replaceState: true });
-            }
+            if (resp) await leaveDeletedFolder();
         } finally {
-            localLoading = false;
+            deleteError = useDeleteFolder.error?.message ?? null;
         }
     }
 
-    let isConfirming = $state(false);
-    let canConfirm = $state(false);
     let isSharing = $state(false);
+    let isLinkCopied = $state(false);
 
-    let cooldownTimer: number | null = null;
-    let totalTimer: number | null = null;
+    async function copyLink() {
+        const key = await exportKey(activeFolder.key!!);
+        const path = localizeHref(`/${activeFolder.id!!.value}`);
+        await navigator.clipboard.writeText(`${location.origin}${path}#${key}`);
 
-    function startCooldown() {
-        canConfirm = false;
-        if (cooldownTimer) clearTimeout(cooldownTimer);
-
-        cooldownTimer = setTimeout(() => {
-            canConfirm = true;
-        }, 500);
+        isLinkCopied = true;
+        setTimeout(() => (isLinkCopied = false), 2000);
     }
 
-    function handleDeleteClick() {
-        if (!isConfirming) {
-            isConfirming = true;
-            startCooldown();
-
-            totalTimer = setTimeout(() => {
-                resetState();
-            }, 2000);
-        } else {
-            if (!canConfirm) {
-                startCooldown();
-            } else {
-                clearAllTimers();
-                resetState();
-                deleteFolder();
-            }
-        }
-    }
-
-    function resetState() {
-        isConfirming = false;
-        canConfirm = false;
-        clearAllTimers();
-    }
-
-    function clearAllTimers() {
-        if (cooldownTimer) clearTimeout(cooldownTimer);
-        if (totalTimer) clearTimeout(totalTimer);
-        cooldownTimer = null;
-        totalTimer = null;
+    function formatDate(date: DateTime): string {
+        return new Date(
+            Date.UTC(
+                date.year,
+                date.month - 1,
+                date.day,
+                date.hours,
+                date.minutes
+            )
+        ).toLocaleString(getLocale(), {
+            dateStyle: "medium",
+            timeStyle: "short",
+        });
     }
 </script>
 
@@ -201,54 +217,60 @@
 
             <div class="flex items-center gap-1">
                 <button
-                    class="hover:bg-muted flex cursor-pointer items-center gap-2
-                        px-3 py-2"
+                    class="hover:bg-muted cursor-pointer px-3 py-2"
+                    onclick={copyLink}
+                    title={isLinkCopied
+                        ? m["common.actions.copied"]()
+                        : m["common.actions.copy-link"]()}
+                >
+                    {#if isLinkCopied}
+                        <Check class="h-4 w-4 text-green-500" />
+                    {:else}
+                        <Link class="h-4 w-4" />
+                    {/if}
+                </button>
+                <button
+                    class="hover:bg-muted cursor-pointer px-3 py-2"
                     onclick={() => (isSharing = true)}
-                    title="Share folder"
+                    title={m["share.modal.title"]()}
                 >
                     <Share2 class="h-4 w-4" />
                 </button>
                 {#if activeFolder.token}
-                    <button
-                        class={cn(
-                            "flex cursor-pointer items-center gap-2 px-3 py-2",
-                            isConfirming
-                                ? "bg-destructive text-primary-foreground"
-                                : "hover:bg-muted",
-                            isConfirming &&
-                                !canConfirm &&
-                                `bg-muted text-muted-foreground
-                                pointer-events-none`
-                        )}
-                        onclick={handleDeleteClick}
-                        disabled={isConfirming && !canConfirm}
-                    >
-                        {#if isConfirming}
-                            <Check class="h-4 w-4" />
-                            <span class="text-sm/2"
-                                >{m["common.actions.confirm"]()}</span
-                            >
-                        {:else}
-                            <Trash class="h-4 w-4" />
-                        {/if}
-                    </button>
+                    <ConfirmButton onConfirm={deleteFolder} class="px-3 py-2" />
                 {/if}
             </div>
         </div>
-        <div>
-            <FileList
-                bind:id={activeFolder.id!!}
-                bind:uploading={uploadStore.items}
-                bind:key={activeFolder.key!!}
-                bind:token={activeFolder.token}
-                bind:filesCount
-                bind:this={filesList}
-            />
-        </div>
 
-        {#if activeFolder.token && filesCount < (limitsStore.data?.maxFilesPerFolder ?? 0)}
+        {#if deleteError}
+            <ErrorBanner error={deleteError} />
+        {/if}
+
+        {#if activeFolder.decrypted.expiredAt}
+            <span class="text-muted-foreground text-sm">
+                {m["folders.expires"]({
+                    date: formatDate(activeFolder.decrypted.expiredAt),
+                })}
+            </span>
+        {/if}
+
+        <FileList
+            id={activeFolder.id!!}
+            {uploads}
+            key={activeFolder.key!!}
+            ownedRef={activeFolder.ownedRef}
+            bind:this={filesList}
+        />
+
+        {#if activeFolder.token}
             <div class="flex justify-center">
-                <Upload />
+                {#if isFull}
+                    <span class="text-muted-foreground text-sm">
+                        {m["files.full"]()}
+                    </span>
+                {:else}
+                    <Upload />
+                {/if}
             </div>
         {/if}
     </div>

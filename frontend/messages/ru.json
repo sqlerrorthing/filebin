@@ -10,7 +10,15 @@
             "confirm": "Подтвердить",
             "join": "Присоединиться",
             "upload": "Загрузить",
-            "copy-code": "Скопировать код"
+            "copy-code": "Скопировать код",
+            "copy-link": "Скопировать ссылку",
+            "copied": "Скопировано",
+            "delete": "Удалить",
+            "download": "Скачать",
+            "preview": "Просмотр",
+            "cancel": "Отменить",
+            "retry": "Повторить",
+            "home": "На главную"
         },
         "errors": {
             "generic": "Ошибка: {error}"
@@ -29,12 +37,39 @@
         "errors": {
             "not-found": "Папка не найдена",
             "incorrect-id": "Некорректный ID папки"
-        }
+        },
+        "expires": "Доступна до {date}",
+        "back": "Вернуться в папку «{name}»"
     },
     "files": {
         "drop-zone": "Перетащите файлы сюда",
         "limit-info": "До {limit}",
-        "counter": "{count} из {max}"
+        "counter": "{count} из {max}",
+        "empty": "Здесь пока нет файлов",
+        "size-counter": "{used} из {max}",
+        "full": "Папка заполнена",
+        "download-error": "Не удалось скачать файл: {error}",
+        "delete-error": "Не удалось удалить файл: {error}"
+    },
+    "upload": {
+        "total": "Загрузка",
+        "time-left": "осталось {time}",
+        "failed": "Не загружено: {count}",
+        "cancel-all": "Отменить всё",
+        "retry-all": "Повторить всё",
+        "status": {
+            "queued": "Ожидает очереди",
+            "finishing": "Сохраняется на сервере",
+            "retrying": "Связь прервалась, повторяем"
+        },
+        "errors": {
+            "empty": "Файл пустой",
+            "too-large": "Файл больше {limit}",
+            "folder-full": "В папке не хватает места",
+            "no-access": "Нет прав на загрузку в эту папку",
+            "unreadable": "Браузер не смог прочитать файл. Выберите его ещё раз",
+            "connection": "Нет связи с сервером"
+        }
     },
     "share": {
         "modal": {

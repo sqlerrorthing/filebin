@@ -12,8 +12,22 @@ service FilesService {
   rpc Download(DownloadRequest) returns (stream DownloadStream);
   rpc Delete(DeleteRequest) returns (google.protobuf.Empty);
 
+  // Uploads a whole file as one stream. Browsers can call it only over HTTP/2
+  // and only if they support streaming request bodies. Others use
+  // InitiateUpload and UploadChunk.
+  rpc Upload(stream UploadRequest) returns (FileView);
+
   rpc InitiateUpload(InitiateUploadRequest) returns (InitiateUploadResponse);
   rpc UploadChunk(UploadChunkRequest) returns (UploadChunkResponse);
+}
+
+// The stream is one header, any number of data parts of any size, and the vault.
+message UploadRequest {
+  oneof part {
+    InitiateUploadRequest header = 1;
+    bytes data = 2;
+    EncryptedVault vault = 3;
+  }
 }
 
 message InitiateUploadRequest {

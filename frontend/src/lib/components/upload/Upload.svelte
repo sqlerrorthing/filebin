@@ -8,8 +8,15 @@
     import { onMount } from "svelte";
     import { activeFolder } from "$lib/stores/folder.svelte.js";
     import { localizeHref } from "$lib/paraglide/runtime";
-    import { uploadStore } from "$lib/stores/upload.svelte.js";
+    import { fileProblem, uploadStore } from "$lib/stores/upload.svelte.js";
     import { portal } from "$lib/actions/portal";
+
+    let {
+        newFolder = false,
+    }: {
+        /** Always upload into a new folder, even if one is open already. */
+        newFolder?: boolean;
+    } = $props();
 
     let loading = $state(false);
     let error = $state<string | null>(null);
@@ -17,19 +24,25 @@
     let isDragging = $state(false);
 
     async function handleUpload(files: FileList | File[]) {
-        if (!files || files.length === 0) return;
+        if (loading || files.length === 0) return;
 
         loading = true;
         error = null;
 
         try {
-            if (activeFolder.ownedRef && activeFolder.key) {
+            if (!newFolder && activeFolder.ownedRef && activeFolder.key) {
                 uploadStore.addFiles(
                     files,
                     activeFolder.key,
                     activeFolder.ownedRef
                 );
             } else {
+                const problems = Array.from(files, fileProblem);
+                if (problems.every((problem) => problem !== null)) {
+                    error = problems[0];
+                    return;
+                }
+
                 const key = await generateCryptoKey();
                 const folder = await createFolder(
                     key,
@@ -42,7 +55,7 @@
 
                 const exportedKey = await exportKey(key);
                 await goto(
-                    `${localizeHref(folder?.folder?.id?.value!!)}#${exportedKey}`
+                    `${localizeHref(`/${folder.folder!!.id!!.value}`)}#${exportedKey}`
                 );
             }
         } catch (e: any) {
@@ -158,25 +171,30 @@
     function onFileSelect(event: Event) {
         const input = event.target as HTMLInputElement;
         if (input.files) {
-            handleUpload(input.files);
+            // Resetting the input empties its live list, so copy it first.
+            handleUpload(Array.from(input.files));
+            input.value = "";
         }
     }
 
     function handleDrop(event: DragEvent) {
-        event.preventDefault();
         isDragging = false;
-        if (event.dataTransfer?.files) {
+        if (event.dataTransfer?.types.includes("Files")) {
+            event.preventDefault();
             handleUpload(event.dataTransfer.files);
         }
     }
 
     function handleDragOver(event: DragEvent) {
+        if (!event.dataTransfer?.types.includes("Files")) return;
+
         event.preventDefault();
         isDragging = true;
     }
 
-    function handleDragLeave() {
-        isDragging = false;
+    function handleDragLeave(event: DragEvent) {
+        // Without a related target the pointer has left the window.
+        if (event.relatedTarget === null) isDragging = false;
     }
 
     onMount(() => {

@@ -22,7 +22,9 @@ export async function exportKey(key: CryptoKey): Promise<string> {
     });
 }
 
-export async function exportKeyToArray(key: CryptoKey): Promise<Uint8Array> {
+export async function exportKeyToArray(
+    key: CryptoKey
+): Promise<Uint8Array<ArrayBuffer>> {
     const exportedKey = await window.crypto.subtle.exportKey("raw", key);
     return new Uint8Array(exportedKey);
 }

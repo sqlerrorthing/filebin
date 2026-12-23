@@ -13,7 +13,7 @@ import type { DateTime } from "$lib/grpc/gen/google/type/datetime_pb";
 export interface DecryptedFolder {
     name: string;
     createdAt: DateTime;
-    expiredAt: DateTime;
+    expiredAt?: DateTime;
 }
 
 class ActiveFolder {
@@ -23,6 +23,9 @@ class ActiveFolder {
 
     decrypted = $state<DecryptedFolder | null>(null);
     isDecrypting = $state(false);
+
+    /** What the folder holds now, or null until its file list has loaded. */
+    usage = $state<{ files: number; bytes: number } | null>(null);
 
     error = $state<string | null>(null);
 
@@ -35,7 +38,7 @@ class ActiveFolder {
 
             this.decrypted = {
                 name,
-                expiredAt: folder.expiredAt!!,
+                expiredAt: folder.expiredAt,
                 createdAt: folder.createdAt!!,
             };
         } catch (e) {
@@ -84,6 +87,12 @@ class ActiveFolder {
     ) {
         const tokenItem = `${folder.id?.value}_token`;
 
+        if (this.id?.value !== folder.id?.value) {
+            // The token and the usage belong to the previous folder.
+            this.token = null;
+            this.usage = null;
+        }
+
         this.id = folder.id!!;
         this.key = cryptoKey;
 
@@ -106,7 +115,7 @@ class ActiveFolder {
                 if (savedToken && this.isTokenValid(savedToken)) {
                     this.token = savedToken;
                 } else if (rawSaved != null) {
-                    localStorage.removeItem(rawSaved);
+                    localStorage.removeItem(tokenItem);
                 }
             }
         }
@@ -130,6 +139,7 @@ class ActiveFolder {
         this.key = null;
         this.token = null;
         this.decrypted = null;
+        this.usage = null;
         this.error = null;
     }
 }

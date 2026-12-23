@@ -2,265 +2,181 @@
     import type {
         FileId,
         FolderId,
-        FolderToken,
+        OwnedFolderRef,
     } from "$lib/grpc/gen/folder/v1/common_pb";
-    import { fileClient, useGrpc, useStreamGrpc } from "$lib/grpc";
+    import { fileClient } from "$lib/grpc";
     import { LoaderCircle } from "@lucide/svelte";
     import { create } from "@bufbuild/protobuf";
     import {
-        DownloadRequestSchema,
+        DeleteRequestSchema,
         type FileView,
         ListFilesRequestSchema,
     } from "$lib/grpc/gen/folder/v1/files_pb";
-    import type { UploadItem } from "$lib/stores/upload.svelte";
+    import { type UploadItem, uploadStore } from "$lib/stores/upload.svelte";
     import ErrorBanner from "$lib/components/error/ErrorBanner.svelte";
+    import UploadSummary from "$lib/components/upload/UploadSummary.svelte";
     import FileEntry from "./FileEntry.svelte";
-    import { decryptBlob } from "$lib/crypt";
+    import { decryptBlobAsString } from "$lib/crypt";
+    import { type DecryptedFileView, fetchFile } from "$lib/files/download";
     import * as m from "$lib/paraglide/messages";
-    import type { NewFile } from "$lib/grpc/gen/folder/v1/updates_pb";
     import UploadEntry from "./UploadEntry.svelte";
+    import { activeFolder } from "$lib/stores/folder.svelte";
     import { limitsStore } from "$lib/stores/limits.svelte";
-    import {
-        EncryptedBlobsSchema,
-        type EncryptedVault,
-    } from "$lib/grpc/gen/folder/v1/encryption_pb";
+    import { formatBytes } from "$lib/utils";
+    import { onMount } from "svelte";
+    import { SvelteMap } from "svelte/reactivity";
 
     let {
-        id = $bindable(),
-        uploading = $bindable(),
-        key = $bindable(),
-        token = $bindable(),
-        filesCount = $bindable(),
+        id,
+        uploads,
+        key,
+        ownedRef,
     }: {
         id: FolderId;
-        uploading: UploadItem[];
+        uploads: UploadItem[];
         key: CryptoKey;
-        token: FolderToken | null;
-        filesCount: number;
+        ownedRef: OwnedFolderRef | null;
     } = $props();
 
-    export interface DecryptedFileView {
-        id: FileId;
-        metadata: Metadata;
-        size: bigint;
-    }
+    let isLoading = $state(true);
+    let error = $state<string | null>(null);
 
-    let localLoading = $state(true);
-    let localError = $state<string | null>(null);
+    const files = new SvelteMap<string, DecryptedFileView>();
+    /** Files deleted while a list request was running must not come back. */
+    const deletedIds = new Set<string>();
 
-    let files = $state(new Map<string, DecryptedFileView>());
-    let filesArray = $derived([...files.values()]);
-
-    const useListFiles = useGrpc(fileClient.listFiles);
-    const isLoading = $derived(localLoading || useListFiles.loading);
-
-    const activeUploads = $derived(
-        uploading.filter((u) => u.status.case !== "canceled")
+    const usedBytes = $derived(
+        [...files.values()].reduce((sum, file) => sum + Number(file.size), 0)
+    );
+    const visibleUploads = $derived(
+        uploads.filter((u) => u.status.case !== "completed")
     );
 
-    export interface Metadata {
-        path: string;
-        type: string;
-    }
-
-    async function decryptMetadata(
-        file: FileView
-    ): Promise<DecryptedFileView | null> {
-        if (!key || !file?.metadata?.value || !file.id) return null;
-
-        const decryptedBytes: Uint8Array = await decryptBlob(
-            key,
-            file.metadata.value
-        );
-
-        const decoder = new TextDecoder();
-        const jsonString = decoder.decode(decryptedBytes);
-
-        return {
-            id: file.id,
-            metadata: JSON.parse(jsonString) as Metadata,
-            size: file.size!!,
-        };
-    }
-
-    export async function addFile(file: NewFile) {
-        if (!file.file) {
-            return;
+    $effect(() => {
+        if (!isLoading && !error) {
+            activeFolder.usage = { files: files.size, bytes: usedBytes };
         }
+    });
 
-        await pushFileView(file.file);
-    }
+    onMount(() => {
+        refresh();
+        return uploadStore.onUploaded((folderId, file) => {
+            if (folderId === id.value) addFile(file);
+        });
+    });
 
-    async function pushFileView(file: FileView) {
-        let decrypted = await decryptMetadata(file);
+    /** Loads the list again, to catch up after a lost connection. */
+    export async function refresh() {
+        const shownIds = [...files.keys()];
 
-        if (!decrypted) {
-            return;
-        }
-
-        files.set(decrypted.id.value, decrypted);
-        files = new Map(files);
-    }
-
-    function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
-        const totalLength = arrays.reduce((acc, arr) => acc + arr.length, 0);
-
-        const result = new Uint8Array(totalLength);
-
-        let offset = 0;
-        for (const arr of arrays) {
-            result.set(arr, offset);
-            offset += arr.length;
-        }
-
-        return result;
-    }
-
-    async function downloadFile(
-        file: DecryptedFileView,
-        onProgress: (percent: number) => void
-    ) {
-        let useDownload = useStreamGrpc(fileClient.download);
-
-        const chunks: Uint8Array[] = [];
-        let vault: EncryptedVault | null = null;
-        const totalSize = Number(file.size) || 0;
-        let receivedLength = 0;
-
-        for await (const chunk of useDownload.call(
-            create(DownloadRequestSchema, {
-                file: file.id,
-                folder: id,
-            })
-        )) {
-            if (chunk.blob && chunk.blob.part) {
-                chunks.push(chunk.blob.part);
-                receivedLength += chunk.blob.part.length;
-
-                const percent = Math.min(
-                    100,
-                    Math.round((receivedLength / totalSize) * 100)
-                );
-                onProgress(percent);
-            }
-
-            if (chunk.vault && !vault) {
-                vault = chunk.vault;
-            }
-        }
-
-        const totalLength = chunks.reduce((acc, val) => acc + val.length, 0);
-        const ciphertext = new Uint8Array(totalLength);
-        let offset = 0;
-        for (const c of chunks) {
-            ciphertext.set(c, offset);
-            offset += c.length;
-        }
-
-        let decryptedData: Uint8Array;
         try {
-            decryptedData = await decryptBlob(
-                key,
-                create(EncryptedBlobsSchema, {
-                    meta: vault!!,
-                    data: concatUint8Arrays(chunks),
-                })
+            const response = await fileClient.listFiles(
+                create(ListFilesRequestSchema, { folder: id })
+            );
+            const listed = new Set(response.files.map((f) => f.id?.value));
+
+            await Promise.all(response.files.map(addFile));
+            for (const fileId of shownIds) {
+                if (!listed.has(fileId)) files.delete(fileId);
+            }
+            error = null;
+        } catch (e) {
+            // A failed refresh keeps the list that is already on the screen.
+            if (isLoading) error = e instanceof Error ? e.message : String(e);
+        } finally {
+            isLoading = false;
+        }
+    }
+
+    export async function addFile(file: FileView) {
+        if (!file.id || !file.metadata?.value || files.has(file.id.value)) {
+            return;
+        }
+
+        const fileId = file.id;
+        let metadata;
+        try {
+            metadata = JSON.parse(
+                await decryptBlobAsString(key, file.metadata.value)
             );
         } catch (e) {
-            console.error("Error file decryption: ", e);
-            return;
+            console.error("Failed to decrypt file metadata:", e);
+            metadata = { path: m["crypto.errors.decrypt"](), type: "" };
         }
 
-        const blob = new Blob([decryptedData as Uint8Array<ArrayBuffer>]);
-        const url = URL.createObjectURL(blob);
-
-        const a = document.createElement("a");
-        a.style.display = "none";
-        a.href = url;
-        a.download = file.metadata.path || "downloaded_file";
-
-        document.body.appendChild(a);
-        a.click();
-
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        if (!deletedIds.has(fileId.value)) {
+            files.set(fileId.value, { id: fileId, metadata, size: file.size });
+        }
     }
 
-    $effect(() => {
-        filesCount = files.size;
-    });
+    export function removeFile(fileId: string) {
+        deletedIds.add(fileId);
+        files.delete(fileId);
+    }
 
-    $effect(() => {
-        (async () => {
-            try {
-                await useListFiles.call(
-                    create(ListFilesRequestSchema, {
-                        folder: id,
-                    })
-                );
-
-                if (useListFiles.error) {
-                    localError = useListFiles.error.message;
-                }
-
-                if (useListFiles.data) {
-                    let results = (
-                        await Promise.all(
-                            useListFiles.data.files!!.map(async (file) => {
-                                const decrypted = await decryptMetadata(file);
-                                if (!decrypted) return null;
-                                return decrypted;
-                            })
-                        )
-                    ).filter((f): f is DecryptedFileView => f !== null);
-
-                    for (const decrypted of results) {
-                        files.set(decrypted.id.value, decrypted);
-                    }
-                }
-            } finally {
-                localLoading = false;
-            }
-        })();
-    });
+    async function deleteFile(folder: OwnedFolderRef, fileId: FileId) {
+        await fileClient.delete(
+            create(DeleteRequestSchema, { folder, fileId })
+        );
+        removeFile(fileId.value);
+    }
 </script>
 
 {#if isLoading}
     <div class="flex items-center justify-center">
         <LoaderCircle class="h-auto w-8 animate-spin" />
     </div>
-{:else if localError}
-    <ErrorBanner error={localError} />
-{:else if files}
-    <div class="flex flex-col gap-1">
-        <span
-            >{m["files.counter"]({
-                count: files.size,
-                max: limitsStore.data?.maxFilesPerFolder ?? "...",
-            })}</span
+{:else if error}
+    <ErrorBanner {error} />
+{:else}
+    <div class="flex flex-col gap-3">
+        <div
+            class="text-muted-foreground flex flex-wrap justify-between gap-x-3
+                text-sm"
         >
-        {#each filesArray as file (file.id)}
-            <FileEntry
-                {file}
-                onDownload={async (o) => await downloadFile(file, o)}
-            />
-        {/each}
-    </div>
+            <span>
+                {m["files.counter"]({
+                    count: files.size,
+                    max: limitsStore.data?.maxFilesPerFolder ?? "...",
+                })}
+            </span>
+            <span>
+                {m["files.size-counter"]({
+                    used: formatBytes(usedBytes, 1),
+                    max: limitsStore.data
+                        ? formatBytes(limitsStore.data.maxFolderSize, 1)
+                        : "...",
+                })}
+            </span>
+        </div>
 
-    {#if activeUploads.length >= 1}
-        {#if files.size >= 1}
-            <div class="flex h-3 w-full items-center">
-                <div class="bg-muted h-0.5 w-full"></div>
+        {#if files.size > 0}
+            <div class="flex flex-col gap-1">
+                {#each files as [fileId, file] (fileId)}
+                    <FileEntry
+                        {file}
+                        onFetch={(onProgress, signal) =>
+                            fetchFile(file, id, key, onProgress, signal)}
+                        onDelete={ownedRef
+                            ? () => deleteFile(ownedRef, file.id)
+                            : undefined}
+                    />
+                {/each}
             </div>
+        {:else if visibleUploads.length === 0}
+            <p class="text-muted-foreground py-4 text-center">
+                {m["files.empty"]()}
+            </p>
         {/if}
 
-        <div class="flex flex-col">
-            {#each activeUploads as _, i}
-                <UploadEntry
-                    bind:upload={activeUploads[i]}
-                    onComplete={pushFileView}
-                />
-            {/each}
-        </div>
-    {/if}
+        <UploadSummary {uploads} />
+
+        {#if visibleUploads.length > 0}
+            <div class="flex flex-col gap-1">
+                {#each visibleUploads as upload (upload.id)}
+                    <UploadEntry {upload} />
+                {/each}
+            </div>
+        {/if}
+    </div>
 {/if}
