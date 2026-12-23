@@ -5574,7 +5574,6 @@ dependencies = [
  "folders",
  "futures",
  "nutype",
- "pin-project",
  "serde",
  "service",
  "storage",

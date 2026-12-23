@@ -1,11 +1,13 @@
 import { encryptBlob, exportKeyToArray } from "$lib/crypt";
 import { ChunkEncryptor } from "$lib/files/encryptor";
 import { createUploadClient, fileClient } from "$lib/grpc";
+import { streamUpload, supportsStreamUpload } from "$lib/grpc/streamUpload";
 import type { OwnedFolderRef } from "$lib/grpc/gen/folder/v1/common_pb";
 import {
     DeleteRequestSchema,
     FileMetadataSchema,
     type FileView,
+    type InitiateUploadRequest,
     InitiateUploadRequestSchema,
     ListFilesRequestSchema,
     UploadChunkRequestSchema,
@@ -16,6 +18,9 @@ import { limitsStore } from "$lib/stores/limits.svelte";
 import { formatBytes } from "$lib/utils";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
+
+/** Size of the pieces that a streamed file is read and encrypted in. */
+const STREAM_PART_BYTES = 256 * 1024;
 
 const MAX_PARALLEL_UPLOADS = 3;
 
@@ -185,6 +190,9 @@ class UploadStore {
     #speedTimer: ReturnType<typeof setInterval> | null = null;
     #transferred = 0;
 
+    /** Unknown until the first stream succeeds or fails. */
+    #canStream: boolean | null = null;
+
     /** Calls `listener` for every finished file. Returns the unsubscriber. */
     onUploaded(listener: UploadedListener): () => void {
         this.#listeners.add(listener);
@@ -297,10 +305,13 @@ class UploadStore {
         const { signal } = item.controller;
 
         for (let attempt = 0; ; attempt++) {
+            this.#canStream ??= supportsStreamUpload() ? null : false;
+            const isStream = this.#canStream !== false && attempt === 0;
+
             try {
                 const file =
                     (await this.#findUnconfirmed(item, signal)) ??
-                    (await this.#upload(item, signal));
+                    (await this.#upload(item, isStream, signal));
 
                 await this.#verifySize(item, file);
 
@@ -316,6 +327,19 @@ class UploadStore {
 
                 console.error("Upload failed:", error);
                 const failure = toFailure(error);
+
+                // A first stream that breaks usually means that the server is
+                // reachable only over HTTP/1.1. Send the file in chunks.
+                if (
+                    isStream &&
+                    this.#canStream !== true &&
+                    failure.isTransient &&
+                    !item.unconfirmedIv
+                ) {
+                    this.#canStream = false;
+                    attempt--;
+                    continue;
+                }
 
                 if (!failure.isTransient || attempt >= RETRY_DELAYS_MS.length) {
                     this.#fail(item, failure);
@@ -369,47 +393,113 @@ class UploadStore {
         );
     }
 
-    async #upload(item: UploadItem, signal: AbortSignal): Promise<FileView> {
-        const { file, key } = item;
-        let confirmedBytes = 0;
-        let chunkLength = 0;
-        let isLast = false;
-
-        const setSent = (bytes: number) => {
-            this.#transferred += Math.max(0, bytes - item.sentBytes);
-            item.sentBytes = bytes;
-        };
-
-        const client = createUploadClient((fraction) => {
-            if (signal.aborted) return;
-
-            setSent(confirmedBytes + Math.floor(chunkLength * fraction));
-            if (isLast && fraction >= 1) item.status = { case: "finishing" };
+    async #upload(
+        item: UploadItem,
+        isStream: boolean,
+        signal: AbortSignal
+    ): Promise<FileView> {
+        const metadata = await encryptBlob(
+            item.key,
+            new TextEncoder().encode(
+                JSON.stringify({ path: item.file.name, type: item.file.type })
+            )
+        );
+        const header = create(InitiateUploadRequestSchema, {
+            metadata: create(FileMetadataSchema, { value: metadata }),
+            folder: item.folder,
         });
+        const encryptor = new ChunkEncryptor(await exportKeyToArray(item.key));
 
         item.sentBytes = 0;
         item.status = { case: "uploading" };
 
-        const metadata = await encryptBlob(
-            key,
-            new TextEncoder().encode(
-                JSON.stringify({ path: file.name, type: file.type })
-            )
-        );
+        const file = isStream
+            ? await this.#sendStream(item, header, encryptor, signal)
+            : await this.#sendChunks(item, header, encryptor, signal);
 
-        const { uploadId, chunkSize } = await client.initiateUpload(
-            create(InitiateUploadRequestSchema, {
-                metadata: create(FileMetadataSchema, { value: metadata }),
-                folder: item.folder,
-            }),
-            { signal }
-        );
+        item.unconfirmedIv = null;
+        return file;
+    }
+
+    #setSent(item: UploadItem, bytes: number) {
+        this.#transferred += Math.max(0, bytes - item.sentBytes);
+        item.sentBytes = bytes;
+    }
+
+    async #sendStream(
+        item: UploadItem,
+        header: InitiateUploadRequest,
+        encryptor: ChunkEncryptor,
+        signal: AbortSignal
+    ): Promise<FileView> {
+        const { file } = item;
+        const setSent = (bytes: number) => this.#setSent(item, bytes);
+
+        let readError: unknown;
+
+        async function* parts() {
+            try {
+                for (let at = 0; at < file.size; at += STREAM_PART_BYTES) {
+                    // The next part is requested once the last one is taken.
+                    setSent(at);
+
+                    const part = file.slice(at, at + STREAM_PART_BYTES);
+                    yield {
+                        case: "data" as const,
+                        value: encryptor.encrypt(
+                            new Uint8Array(await part.arrayBuffer())
+                        ),
+                    };
+                }
+            } catch (error) {
+                // The request fails with a network error that hides this one.
+                readError = error;
+                throw error;
+            }
+
+            setSent(file.size);
+            item.status = { case: "finishing" };
+            item.unconfirmedIv = header.metadata!!.value!!.meta!!.iv;
+            yield { case: "vault" as const, value: encryptor.finish() };
+        }
+
+        try {
+            const view = await streamUpload(header, parts(), signal);
+            this.#canStream = true;
+            return view;
+        } catch (error) {
+            throw readError ?? error;
+        }
+    }
+
+    async #sendChunks(
+        item: UploadItem,
+        header: InitiateUploadRequest,
+        encryptor: ChunkEncryptor,
+        signal: AbortSignal
+    ): Promise<FileView> {
+        const { file } = item;
+        let confirmedBytes = 0;
+        let chunkLength = 0;
+        let isLast = false;
+
+        const client = createUploadClient((fraction) => {
+            if (signal.aborted) return;
+
+            this.#setSent(
+                item,
+                confirmedBytes + Math.floor(chunkLength * fraction)
+            );
+            if (isLast && fraction >= 1) item.status = { case: "finishing" };
+        });
+
+        const { uploadId, chunkSize } = await client.initiateUpload(header, {
+            signal,
+        });
 
         if (!(chunkSize > 0)) {
             throw new Error(`Invalid chunk size: ${chunkSize}`);
         }
-
-        const encryptor = new ChunkEncryptor(await exportKeyToArray(key));
 
         while (true) {
             const chunk = new Uint8Array(
@@ -423,7 +513,8 @@ class UploadStore {
             const vault = isLast ? encryptor.finish() : undefined;
 
             chunkLength = chunk.length;
-            if (isLast) item.unconfirmedIv = metadata.meta!!.iv;
+            if (isLast)
+                item.unconfirmedIv = header.metadata!!.value!!.meta!!.iv;
 
             const { result } = await client.uploadChunk(
                 create(UploadChunkRequestSchema, {
@@ -436,13 +527,12 @@ class UploadStore {
 
             confirmedBytes += chunk.length;
             chunkLength = 0;
-            setSent(confirmedBytes);
+            this.#setSent(item, confirmedBytes);
 
             if (isLast) {
                 if (result.case !== "file") {
                     throw new Error("The server did not return the file");
                 }
-                item.unconfirmedIv = null;
                 return result.value;
             }
         }

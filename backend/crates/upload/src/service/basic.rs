@@ -1,9 +1,8 @@
-use crate::limited_stream::{LimitStreamError, LimitedStream};
 use crate::service::{
-    ConsumeChunkError, InitiateUploadError, StreamUploadFileError, UploadService,
+    ConsumeChunkError, InitiateUploadError, StreamUploadFileError, UploadPart, UploadService,
 };
 use auth::service::TokenService;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use derive_builder::Builder;
 use derive_new::new;
 use domain::models;
@@ -15,13 +14,14 @@ use files::storage::{
     RawMultipartUploadHandle,
 };
 use folders::service::FoldersService;
-use futures::{Stream, TryStreamExt};
+use futures::{Stream, StreamExt};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use service::business;
 use service::error::{OptionExt, ResultExt, ServiceError};
 use std::marker::PhantomData;
 use std::ops::ControlFlow;
+use std::pin::pin;
 use storage::{SetTtl, Storage};
 use thiserror::Error;
 use tracing::error;
@@ -118,6 +118,15 @@ where
             .ok_or_business(InitiateUploadError::FolderIsFull)?;
 
         Ok(folder)
+    }
+
+    fn upload_handle(&self, upload_id: UploadId) -> UploadHandle<SS, FilesS> {
+        StorageSyncUploadHandle {
+            upload_id,
+            storage: self.storage.clone(),
+            ttl: self.upload_ttl(),
+            marker: PhantomData,
+        }
     }
 
     async fn delete_upload_state(&self, upload_id: &UploadId) {
@@ -246,38 +255,57 @@ where
     type Error = Error<FilesS, FoldersS, TS, SS>;
     type UploadId = UploadId;
 
-    async fn stream_upload_file_by_public_folder_id<E: std::error::Error>(
+    async fn stream_upload<E>(
         &self,
         public_id: models::folders::PublicId,
         token: String,
-        data_meta: encrypted_vault::Model,
         file_meta: encrypted_blobs::Model,
-        chunks: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
-    ) -> Result<models::files::Model, ServiceError<StreamUploadFileError<E>, Self::Error>>
+        parts: impl Stream<Item = Result<UploadPart, E>> + Send,
+    ) -> Result<Model, ServiceError<StreamUploadFileError<E>, Self::Error>>
     where
-        E: Send + 'static,
+        E: std::error::Error + Send + 'static,
     {
-        let folder = self
-            .initiate_upload(public_id, token)
-            .await
-            .map_business(Into::into)?;
+        let (upload_id, chunk_size) =
+            UploadService::initiate_upload(self, public_id, token, file_meta)
+                .await
+                .map_business(Into::into)?;
 
-        let res = self
-            .files_service
-            .upload_file(
-                folder.id,
-                data_meta,
-                file_meta,
-                LimitedStream::new(chunks, self.limits.max_filesize).map_err(|err| match err {
-                    LimitStreamError::LimitExceeds => StreamUploadFileError::FileTooLarge,
-                    LimitStreamError::Stream(s) => StreamUploadFileError::Stream(s),
-                }),
-            )
-            .await
-            .map_internal(Error::Files)?;
+        let mut parts = pin!(parts);
+        let mut buffer = BytesMut::new();
 
-        self.updates_service.fire_file_uploaded(res.clone());
-        Ok(res)
+        let error = loop {
+            match parts.next().await {
+                Some(Ok(UploadPart::Data(data))) => {
+                    buffer.extend_from_slice(&data);
+
+                    while buffer.len() >= chunk_size {
+                        let chunk = buffer.split_to(chunk_size).freeze();
+                        _ = self
+                            .consume_chunk(upload_id.clone(), None, chunk)
+                            .await
+                            .map_business(StreamUploadFileError::from)?;
+                    }
+                }
+                Some(Ok(UploadPart::Vault(vault))) => {
+                    let flow = self
+                        .consume_chunk(upload_id.clone(), Some(vault), buffer.freeze())
+                        .await
+                        .map_business(StreamUploadFileError::from)?;
+
+                    match flow {
+                        ControlFlow::Break(file) => return Ok(file),
+                        ControlFlow::Continue(()) => {
+                            unreachable!("a chunk with a vault is always final")
+                        }
+                    }
+                }
+                Some(Err(e)) => break StreamUploadFileError::Stream(e),
+                None => break StreamUploadFileError::MissingVault,
+            }
+        };
+
+        self.discard_upload(self.upload_handle(upload_id)).await;
+        Err(business!(error))
     }
 
     async fn initiate_upload(
@@ -342,12 +370,7 @@ where
             .map_err(Error::Storage)?
             .ok_or_business(ConsumeChunkError::NotFound)?;
 
-        let handle: UploadHandle<SS, FilesS> = StorageSyncUploadHandle {
-            upload_id: upload_id.clone(),
-            storage: self.storage.clone(),
-            ttl: self.upload_ttl(),
-            marker: PhantomData,
-        };
+        let handle = self.upload_handle(upload_id.clone());
 
         if len as i64 + upload.bytes_received > self.limits.max_filesize as _ {
             self.discard_upload(handle).await;

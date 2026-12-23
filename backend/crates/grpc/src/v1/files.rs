@@ -1,8 +1,8 @@
 use crate::schema::api::folder::v1::files_service_server::FilesService;
 use crate::schema::api::folder::v1::{
-    Blob, DeleteRequest, DownloadRequest, DownloadStream, InitiateUploadRequest,
+    Blob, DeleteRequest, DownloadRequest, DownloadStream, FileView, InitiateUploadRequest,
     InitiateUploadResponse, ListFilesRequest, ListFilesResponse, UploadChunkRequest,
-    UploadChunkResponse, upload_chunk_response,
+    UploadChunkResponse, UploadRequest, upload_chunk_response, upload_request,
 };
 use crate::schema::{BoolExt, IntoInternal, ServiceErrorExt, ServiceResultExt};
 use crate::v1::dto::FromStrExt;
@@ -13,11 +13,11 @@ use domain::models;
 use domain::models::{encrypted_blobs, encrypted_vault};
 use download::service::DownloadService;
 use futures::Stream;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use pbjson_types::Empty;
 use std::ops::ControlFlow;
-use tonic::{Request, Response, Status};
-use upload::service::{InitiateUploadError, UploadService};
+use tonic::{Request, Response, Status, Streaming};
+use upload::service::{InitiateUploadError, StreamUploadFileError, UploadPart, UploadService};
 
 #[derive(Debug, Clone, new)]
 #[allow(clippy::redundant_field_names)]
@@ -27,6 +27,14 @@ pub struct BasicGrpcFilesService<FilesS, FoldersS, DS, US, TS> {
     download_service: DS,
     upload_service: US,
     token_service: TS,
+}
+
+fn initiate_upload_status(error: InitiateUploadError) -> Status {
+    match error {
+        InitiateUploadError::FolderNotFound => Status::not_found("folder not found"),
+        InitiateUploadError::NoPermissions => Status::unauthenticated("no permissions"),
+        InitiateUploadError::FolderIsFull => Status::aborted("folder is full"),
+    }
 }
 
 #[async_trait]
@@ -121,6 +129,49 @@ where
         Ok(Response::new(Empty {}))
     }
 
+    async fn upload(
+        &self,
+        request: Request<Streaming<UploadRequest>>,
+    ) -> Result<Response<FileView>, Status> {
+        let mut stream = request.into_inner();
+
+        let Some(upload_request::Part::Header(header)) =
+            stream.message().await?.and_then(|message| message.part)
+        else {
+            return Err(Status::invalid_argument("the first part must be a header"));
+        };
+
+        let parts = stream.map(|message| match message?.part {
+            Some(upload_request::Part::Data(data)) => Ok(UploadPart::Data(data)),
+            Some(upload_request::Part::Vault(vault)) => {
+                encrypted_vault::Model::try_from(vault).map(UploadPart::Vault)
+            }
+            Some(upload_request::Part::Header(_)) | None => {
+                Err(Status::invalid_argument("expected data or a vault"))
+            }
+        });
+
+        let result: Result<_, _> = self
+            .upload_service
+            .stream_upload(
+                models::folders::PublicId::try_from(header.folder.folder_id)?,
+                header.folder.token.value,
+                encrypted_blobs::Model::try_from(header.metadata.value)?,
+                parts,
+            )
+            .await
+            .ok_or_internal()?;
+
+        let file = result.map_err(|e| match e {
+            StreamUploadFileError::InitiateUpload(e) => initiate_upload_status(e),
+            StreamUploadFileError::ConsumeChunk(e) => Status::aborted(e.to_string()),
+            StreamUploadFileError::MissingVault => Status::invalid_argument(e.to_string()),
+            StreamUploadFileError::Stream(status) => status,
+        })?;
+
+        Ok(Response::new(file.into()))
+    }
+
     async fn initiate_upload(
         &self,
         request: Request<InitiateUploadRequest>,
@@ -137,11 +188,7 @@ where
             .await
             .ok_or_internal()?;
 
-        let (upload_id, chunk_size) = result.map_err(|e| match e {
-            InitiateUploadError::FolderNotFound => Status::not_found("folder not found"),
-            InitiateUploadError::NoPermissions => Status::unauthenticated("no permissions"),
-            InitiateUploadError::FolderIsFull => Status::aborted("folder is full"),
-        })?;
+        let (upload_id, chunk_size) = result.map_err(initiate_upload_status)?;
 
         Ok(Response::new(InitiateUploadResponse {
             upload_id: upload_id.to_string(),

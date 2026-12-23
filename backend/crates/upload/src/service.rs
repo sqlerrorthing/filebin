@@ -13,12 +13,21 @@ use std::ops::ControlFlow;
 use std::str::FromStr;
 use thiserror::Error;
 
+#[derive(Debug)]
+pub enum UploadPart {
+    Data(Bytes),
+    /// Known only after the whole file is encrypted, so it goes last
+    Vault(encrypted_vault::Model),
+}
+
 #[derive(Debug, Error)]
 pub enum StreamUploadFileError<E> {
-    #[error("the file is too large")]
-    FileTooLarge,
     #[error("initiate upload error: {0}")]
-    InitiateUploadError(#[from] InitiateUploadError),
+    InitiateUpload(#[from] InitiateUploadError),
+    #[error("{0}")]
+    ConsumeChunk(#[from] ConsumeChunkError),
+    #[error("the stream ended without a vault")]
+    MissingVault,
     #[error("stream error: {0}")]
     Stream(#[source] E),
 }
@@ -57,14 +66,16 @@ pub trait UploadService {
 
     type UploadId: Serialize + DeserializeOwned + FromStr<Err: std::error::Error> + Display;
 
+    /// Uploads a file from a stream of parts of any size.
+    ///
+    /// The stream must end with [`UploadPart::Vault`]
     #[result(StreamUploadFileError<E>)]
-    async fn stream_upload_file_by_public_folder_id<E>(
+    async fn stream_upload<E>(
         &self,
         public_id: folders::PublicId,
         token: String,
-        data_meta: encrypted_vault::Model,
         file_meta: encrypted_blobs::Model,
-        chunks: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+        parts: impl Stream<Item = Result<UploadPart, E>> + Send,
     ) -> files::Model
     where
         E: Error + Send + 'static;

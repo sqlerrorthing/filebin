@@ -5,12 +5,10 @@ use byte_unit::Byte;
 use bytes::Bytes;
 use derive_new::new;
 use domain::models::files::{NewFile, UploadFileData};
-use domain::models::{encrypted_blobs, encrypted_vault, files, folders};
+use domain::models::{files, folders};
 use futures_core::Stream;
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::TryStreamExt;
 use id_generator::service::IdGeneratorService;
-use service::business;
-use service::error::ServiceError;
 use std::fmt::Debug;
 use thiserror::Error;
 use tracing::{Level, error, span};
@@ -128,54 +126,6 @@ where
             .await
             .map_err(Error::Repository)?
             .take_if(|f| f.folder_id == folder_id))
-    }
-
-    async fn upload_file<E>(
-        &self,
-        folder_id: folders::Id,
-        data_meta: encrypted_vault::Model,
-        file_meta: encrypted_blobs::Model,
-        chunks: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
-    ) -> Result<files::Model, ServiceError<E, Self::Error>>
-    where
-        E: Send + 'static,
-    {
-        let handle = self.initiate_storage_upload().await?;
-        tokio::pin!(chunks);
-
-        let mut total_bytes_received = 0_u64;
-
-        loop {
-            let chunk = match chunks.next().await {
-                Some(Ok(c)) => c,
-                Some(Err(e)) => return Err(business!(e)),
-                None => break,
-            };
-
-            total_bytes_received += chunk.len() as u64;
-
-            self.files_storage
-                .upload_part(&handle, chunk)
-                .await
-                .map_err(Error::Storage)?;
-        }
-
-        let storage_path = self
-            .files_storage
-            .complete_multipart_upload(handle)
-            .await
-            .map_err(Error::Storage)?;
-
-        self.save_file(NewFile {
-            public_id: self.id_generator_service.next_public_file_id(),
-            folder_id,
-            data_meta,
-            meta: file_meta,
-            storage_path,
-            file_size: total_bytes_received as _,
-        })
-        .await
-        .map_err(Into::into)
     }
 
     async fn initiate_storage_upload(&self) -> Result<Self::MultipartUploadHandle, Self::Error> {

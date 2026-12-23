@@ -6,7 +6,7 @@ use crate::storage::{
 use byte_unit::Byte;
 use bytes::Bytes;
 use domain::models::files::UploadFileData;
-use domain::models::{encrypted_blobs, encrypted_vault, files, folders};
+use domain::models::{files, folders};
 use futures_core::Stream;
 use service::service;
 use std::fmt::Debug;
@@ -40,17 +40,6 @@ pub trait FilesService {
 
     /// Uploads the file to folder.
     /// To cancel the upload, just drop the future or send [`Err`] through the chunks stream
-    #[result(E)]
-    async fn upload_file<E>(
-        &self,
-        folder_id: folders::Id,
-        data_meta: encrypted_vault::Model,
-        file_meta: encrypted_blobs::Model,
-        chunks: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
-    ) -> files::Model
-    where
-        E: Send + 'static;
-
     #[result]
     async fn initiate_storage_upload(&self) -> Self::MultipartUploadHandle;
 
