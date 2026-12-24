@@ -49,6 +49,7 @@
         "full": "Папка заполнена",
         "download-error": "Не удалось скачать файл: {error}",
         "delete-error": "Не удалось удалить файл: {error}",
+        "no-preview": "Браузер не может показать этот файл. Скачайте его, чтобы открыть",
         "directory-info": "Файлов: {count} · {size}",
         "download-all": "Скачать всё (ZIP)",
         "download-zip": "Скачать папку в ZIP"

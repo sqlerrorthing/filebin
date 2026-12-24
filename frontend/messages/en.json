@@ -49,6 +49,7 @@
         "full": "The folder is full",
         "download-error": "Could not download the file: {error}",
         "delete-error": "Could not delete the file: {error}",
+        "no-preview": "The browser cannot show this file. Download it to open",
         "directory-info": "Files: {count} · {size}",
         "download-all": "Download all (ZIP)",
         "download-zip": "Download the folder as ZIP"
