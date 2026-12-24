@@ -14,11 +14,8 @@
     import { onDestroy } from "svelte";
     import ConfirmButton from "$lib/components/ConfirmButton.svelte";
     import ProgressBar from "$lib/components/ProgressBar.svelte";
-    import {
-        type DecryptedFileView,
-        previewKind,
-        saveFile,
-    } from "$lib/files/download";
+    import { type DecryptedFileView, saveFile } from "$lib/files/download";
+    import { previewFormat } from "$lib/files/preview";
     import { baseName } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import { formatBytes } from "$lib/utils";
@@ -43,7 +40,7 @@
     let preview = $state.raw<Blob | null>(null);
 
     const fileName = $derived(baseName(file.metadata.path));
-    const kind = $derived(previewKind(file));
+    const format = $derived(previewFormat(file));
     const FileIcon = $derived(getFileIcon(file.metadata.type));
 
     onDestroy(() => fetching?.abort());
@@ -123,7 +120,7 @@
 
 <div class="flex w-full flex-col gap-1">
     <div class="flex w-full items-center gap-2">
-        {#if kind}
+        {#if format}
             <button
                 class="hover:text-muted-foreground flex min-w-0 flex-1
                     cursor-pointer items-center gap-2 py-1 text-left"
@@ -175,11 +172,11 @@
     {/if}
 </div>
 
-{#if preview && kind}
+{#if preview && format}
     {@const data = preview}
     <FilePreview
         {file}
-        {kind}
+        {format}
         {data}
         onDownload={() => saveFile(fileName, data)}
         onClose={() => (preview = null)}

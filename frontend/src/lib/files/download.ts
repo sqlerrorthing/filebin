@@ -17,43 +17,8 @@ export interface DecryptedFileView {
     size: bigint;
 }
 
-export type PreviewKind = "image" | "video" | "audio" | "text";
-
 /** How much is decrypted at once. Must be a multiple of 16. */
 const CHUNK_BYTES = 1024 * 1024;
-
-const MAX_TEXT_PREVIEW_BYTES = 1024 * 1024;
-
-const PREVIEW_IMAGES = new Set([
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/avif",
-    "image/bmp",
-]);
-
-/**
- * How a file can be previewed, or null if it cannot.
- *
- * The type comes from the uploader. SVG and other markup are left out on
- * purpose: opened from a blob URL, they could run scripts on our origin.
- */
-export function previewKind(file: DecryptedFileView): PreviewKind | null {
-    const type = file.metadata.type ?? "";
-
-    if (PREVIEW_IMAGES.has(type)) return "image";
-    if (/^video\/[\w.-]+$/.test(type)) return "video";
-    if (/^audio\/[\w.-]+$/.test(type)) return "audio";
-    if (
-        (type.startsWith("text/") || type === "application/json") &&
-        file.size <= MAX_TEXT_PREVIEW_BYTES
-    ) {
-        return "text";
-    }
-
-    return null;
-}
 
 /**
  * Downloads a file and decrypts it on the way. Decrypted pieces go into blobs,

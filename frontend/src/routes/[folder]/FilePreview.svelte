@@ -1,6 +1,11 @@
 <script lang="ts">
     import { portal } from "$lib/actions/portal";
-    import type { DecryptedFileView, PreviewKind } from "$lib/files/download";
+    import type { DecryptedFileView } from "$lib/files/download";
+    import {
+        decodeText,
+        type PreviewFormat,
+        toDataUrl,
+    } from "$lib/files/preview";
     import { baseName } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import { Download, X } from "@lucide/svelte";
@@ -8,13 +13,13 @@
 
     let {
         file,
-        kind,
+        format,
         data,
         onDownload,
         onClose,
     }: {
         file: DecryptedFileView;
-        kind: PreviewKind;
+        format: PreviewFormat;
         data: Blob;
         onDownload: () => void;
         onClose: () => void;
@@ -22,15 +27,24 @@
 
     const name = $derived(baseName(file.metadata.path));
 
+    /** The browser does not support the format or the file is damaged. */
+    let isUnsupported = $state(false);
+
     // The component is created anew for every preview, so the props are fixed.
     // svelte-ignore state_referenced_locally
-    const url = URL.createObjectURL(
-        data.slice(0, data.size, file.metadata.type)
-    );
+    const { kind, type } = format;
+    // svelte-ignore state_referenced_locally
+    const url = URL.createObjectURL(data.slice(0, data.size, type));
     onDestroy(() => URL.revokeObjectURL(url));
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && onClose()} />
+
+{#snippet unsupported()}
+    <p class="text-muted-foreground text-center">
+        {m["files.no-preview"]()}
+    </p>
+{/snippet}
 
 <div
     use:portal
@@ -60,22 +74,50 @@
     </div>
 
     <div class="flex min-h-0 flex-1 items-center justify-center">
-        {#if kind === "image"}
+        {#if isUnsupported}
+            {@render unsupported()}
+        {:else if kind === "image"}
             <img
                 src={url}
                 alt={name}
                 class="max-h-full max-w-full object-contain"
+                onerror={() => (isUnsupported = true)}
             />
+        {:else if kind === "svg"}
+            {#await toDataUrl(data, type) then dataUrl}
+                <img
+                    src={dataUrl}
+                    alt={name}
+                    class="h-full w-full object-contain"
+                    onerror={() => (isUnsupported = true)}
+                />
+            {/await}
         {:else if kind === "video"}
             <!-- svelte-ignore a11y_media_has_caption -->
-            <video src={url} controls class="max-h-full max-w-full"></video>
+            <video
+                src={url}
+                controls
+                class="max-h-full max-w-full"
+                onerror={() => (isUnsupported = true)}
+            ></video>
         {:else if kind === "audio"}
-            <audio src={url} controls class="w-full max-w-md"></audio>
+            <audio
+                src={url}
+                controls
+                class="w-full max-w-md"
+                onerror={() => (isUnsupported = true)}
+            ></audio>
+        {:else if kind === "pdf"}
+            <iframe src={url} title={name} class="h-full w-full"></iframe>
         {:else}
-            {#await data.text() then text}
-                <pre
-                    class="bg-card h-full w-full overflow-auto p-3 text-sm
-                        wrap-anywhere whitespace-pre-wrap">{text}</pre>
+            {#await decodeText(data) then text}
+                {#if text === null}
+                    {@render unsupported()}
+                {:else}
+                    <pre
+                        class="bg-card h-full w-full overflow-auto p-3 text-sm
+                            wrap-anywhere whitespace-pre-wrap">{text}</pre>
+                {/if}
             {/await}
         {/if}
     </div>
