@@ -10,14 +10,23 @@
         decryptFolderKey,
     } from "$lib/crypt/share";
     import { exportKey } from "$lib/crypt";
-    import { LoaderCircle, KeyRound } from "@lucide/svelte";
+    import { LoaderCircle } from "@lucide/svelte";
     import { goto } from "$app/navigation";
     import { localizeHref } from "$lib/paraglide/runtime";
-    import { onDestroy } from "svelte";
+    import { onDestroy, tick } from "svelte";
     import * as m from "$lib/paraglide/messages";
     import CodeInput from "$lib/components/share/join-share/CodeInput.svelte";
 
     const digits = 6;
+
+    let isOpen = $state(false);
+    let root = $state<HTMLElement | null>(null);
+
+    async function open() {
+        isOpen = true;
+        await tick();
+        root?.querySelector("input")?.focus();
+    }
 
     type JoinState =
         | { step: "input"; errorMessage?: string }
@@ -124,16 +133,16 @@
     }
 </script>
 
-<div
-    class="bg-card border-muted-foreground flex w-full flex-col gap-3 border
-        border-dashed p-4"
->
-    <h3 class="text-md flex items-center gap-2 font-semibold">
-        <KeyRound class="text-primary h-5 w-5" />
-        {m["share.modal.title"]()}
-    </h3>
-
-    {#if joinState.step === "input" || joinState.step === "error"}
+<div class="flex w-full flex-col gap-3" bind:this={root}>
+    {#if !isOpen}
+        <button
+            class="text-muted-foreground hover:text-foreground mx-auto min-h-11
+                cursor-pointer underline underline-offset-4"
+            onclick={open}
+        >
+            {m["home.enter-code"]()}
+        </button>
+    {:else if joinState.step === "input" || joinState.step === "error"}
         {@const s = joinState}
 
         <div class="flex flex-col items-center justify-center gap-2">

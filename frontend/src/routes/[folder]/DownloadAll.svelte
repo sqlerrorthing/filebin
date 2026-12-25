@@ -4,16 +4,19 @@
     import { ZipDownload } from "$lib/files/zip.svelte";
     import type { FolderId } from "$lib/grpc/gen/folder/v1/common_pb";
     import * as m from "$lib/paraglide/messages";
-    import { FolderDown, X } from "@lucide/svelte";
+    import { X } from "@lucide/svelte";
+    import { formatBytes } from "$lib/utils";
     import { onDestroy } from "svelte";
 
     let {
         name,
         files,
+        bytes,
         folderId,
     }: {
         name: string;
         files: DecryptedFileView[];
+        bytes: number;
         folderId: FolderId;
     } = $props();
 
@@ -27,22 +30,23 @@
             <span class="flex-1">{m["files.download-all"]()}</span>
             <span class="tabular-nums">{zip.percent}%</span>
             <button
-                class="hover:bg-muted cursor-pointer p-2"
+                class="hover:bg-muted flex h-11 w-11 cursor-pointer items-center
+                    justify-center"
                 onclick={() => zip.cancel()}
                 title={m["common.actions.cancel"]()}
             >
-                <X class="h-4 w-4" />
+                <X class="h-5 w-5" />
             </button>
         </div>
         <ProgressBar percent={zip.percent} label={m["files.download-all"]()} />
     {:else}
         <button
-            class="hover:bg-muted flex cursor-pointer items-center
-                justify-center gap-2 border px-3 py-2 text-sm"
+            class="bg-primary text-primary-foreground flex min-h-14
+                cursor-pointer items-center justify-center px-3 text-lg
+                font-semibold hover:opacity-90"
             onclick={() => zip.start(name, "", files, folderId)}
         >
-            <FolderDown class="h-4 w-4" />
-            {m["files.download-all"]()}
+            {m["files.download-all-size"]({ size: formatBytes(bytes, 1) })}
         </button>
     {/if}
     {#if zip.error}

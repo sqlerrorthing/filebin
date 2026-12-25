@@ -53,7 +53,7 @@
                 <X class="h-4 w-4" />
             </button>
         </div>
-        <ProgressBar {percent} label={m["upload.total"]()} class="h-1" />
+        <ProgressBar {percent} label={m["upload.total"]()} />
     </div>
 {/if}
 

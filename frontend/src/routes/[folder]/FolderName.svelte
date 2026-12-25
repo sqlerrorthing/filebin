@@ -65,7 +65,7 @@
     }
 </script>
 
-<div class="flex items-center gap-3">
+<div class="min-w-0">
     {#if activeFolder.decrypted}
         <!--{#if activeFolder.token}-->
         <!--    <div class="relative flex items-center">-->
@@ -95,7 +95,7 @@
         <!--        <span class="ml-4 text-sm text-red-500">{syncError}</span>-->
         <!--    {/if}-->
         <!--{:else}-->
-        <h1 class="px-1 text-2xl font-bold">
+        <h1 class="truncate text-3xl font-bold tracking-tight">
             {activeFolder.decrypted.name}
         </h1>
         <!--{/if}-->

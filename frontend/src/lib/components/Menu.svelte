@@ -45,7 +45,7 @@
 <div class="relative" bind:this={root}>
     <button
         class={cn(
-            "hover:bg-muted block cursor-pointer",
+            "hover:bg-muted cursor-pointer",
             className,
             isOpen && "bg-muted"
         )}
@@ -54,7 +54,7 @@
         aria-expanded={isOpen}
         title={m["common.actions.more"]()}
     >
-        <EllipsisVertical class="h-4 w-4" />
+        <EllipsisVertical class="h-5 w-5" />
     </button>
 
     {#if isOpen}

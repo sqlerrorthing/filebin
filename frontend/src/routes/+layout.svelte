@@ -2,7 +2,8 @@
     import "./layout.css";
     import favicon from "$lib/assets/favicon.ico";
     import { limitsStore } from "$lib/stores/limits.svelte";
-    import { onMount } from "svelte";
+    import { onMount, type Snippet } from "svelte";
+    import { page } from "$app/state";
     import * as m from "$lib/paraglide/messages";
     import { ParaglideMessage } from "@inlang/paraglide-js-svelte";
     import LanguageSwitch from "./LanguageSwitch.svelte";
@@ -10,6 +11,8 @@
     import { localizeHref } from "$lib/paraglide/runtime";
 
     let { children } = $props();
+
+    const isHome = $derived(page.route.id === "/");
 
     onMount(async () => {
         if (!limitsStore.data && !limitsStore.hasCalled) {
@@ -25,76 +28,69 @@
 <svelte:window onbeforeunload={confirmLeaving} />
 
 <svelte:head>
+    <title>Filebin</title>
     <link rel="icon" href={favicon} />
 </svelte:head>
 
-<div class="flex justify-center p-4">
-    <div class="bg-card min-w-full shadow sm:min-w-lg">
-        <div
-            class="border-muted flex flex-col items-center justify-center gap-4
-                border-b-2 border-dashed p-4 pb-2 text-center sm:flex-row
-                sm:text-left"
-        >
-            <a href={localizeHref("/")} title={m["common.actions.home"]()}>
+<div class="mx-auto flex min-h-screen w-full max-w-xl flex-col px-5">
+    {#if !isHome}
+        <header class="pt-8">
+            <a
+                href={localizeHref("/")}
+                title={m["common.actions.home"]()}
+                class="inline-block"
+            >
                 <img
                     src={favicon}
-                    class="h-auto w-32 min-w-32 object-cover sm:w-24
-                        sm:min-w-24"
+                    class="h-14 w-14 object-contain"
                     alt={m["common.actions.home"]()}
                 />
             </a>
-            <h2 class="text-md whitespace-pre-line">{m["head.title"]()}</h2>
-        </div>
-        <div class="p-4">
-            {@render children()}
-        </div>
-        <div
-            class="border-muted flex flex-col items-center justify-center
-                border-t-2 border-dashed p-4"
-        >
-            <LanguageSwitch />
+        </header>
+    {/if}
 
-            <span class="text-muted-foreground text-sm">
-                <ParaglideMessage
-                    message={m["footer.made-by"]}
-                    inputs={{
-                        author: "sqlerrorthing",
-                        authorUrl: "https://github.com/sqlerrorthing",
-                    }}
-                >
-                    {#snippet link({ children, options })}
-                        <a
-                            href={options.to as string}
-                            class="text-foreground hover:text-primary
-                                hover:underline"
-                            target="_blank"
-                        >
-                            {@render children?.()}
-                        </a>
-                    {/snippet}
-                </ParaglideMessage>
-            </span>
+    <main class={["flex flex-1 flex-col py-6", isHome && "justify-center"]}>
+        {@render children()}
+    </main>
 
-            <span class="text-muted-foreground text-sm">
-                <ParaglideMessage
-                    message={m["footer.source-code"]}
-                    inputs={{
-                        url: "https://github.com/sqlerrorthing/filebin",
-                        platform: "Github",
-                    }}
-                >
-                    {#snippet link({ children, options })}
-                        <a
-                            href={options.to as string}
-                            class="text-foreground hover:text-primary
-                                hover:underline"
-                            target="_blank"
-                        >
-                            {@render children?.()}
-                        </a>
-                    {/snippet}
-                </ParaglideMessage>
-            </span>
-        </div>
-    </div>
+    <footer
+        class="text-muted-foreground flex flex-wrap items-center justify-center
+            gap-x-6 gap-y-1 py-4 text-sm"
+    >
+        <LanguageSwitch />
+
+        {#snippet link({
+            children,
+            options,
+        }: {
+            children?: Snippet;
+            options: Record<string, unknown>;
+        })}
+            <a
+                href={options.to as string}
+                class="hover:text-foreground py-2 underline underline-offset-4"
+                target="_blank"
+            >
+                {@render children?.()}
+            </a>
+        {/snippet}
+
+        <span>
+            <ParaglideMessage
+                message={m["footer.source-code"]}
+                inputs={{ url: "https://github.com/sqlerrorthing/filebin" }}
+                {link}
+            />
+        </span>
+        <span>
+            <ParaglideMessage
+                message={m["footer.made-by"]}
+                inputs={{
+                    author: "sqlerrorthing",
+                    authorUrl: "https://github.com/sqlerrorthing",
+                }}
+                {link}
+            />
+        </span>
+    </footer>
 </div>

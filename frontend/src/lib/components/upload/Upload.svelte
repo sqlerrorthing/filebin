@@ -1,10 +1,9 @@
 <script lang="ts">
     import ExpirationPicker from "./ExpirationPicker.svelte";
-    import { FileUp, FolderUp, LoaderCircle } from "@lucide/svelte";
+    import { LoaderCircle } from "@lucide/svelte";
     import * as m from "$lib/paraglide/messages";
     import { exportKey, generateCryptoKey } from "$lib/crypt";
     import { createFolder } from "$lib/folders/create";
-    import { cn } from "$lib/utils";
     import { goto } from "$app/navigation";
     import { onMount } from "svelte";
     import { activeFolder } from "$lib/stores/folder.svelte.js";
@@ -297,52 +296,66 @@
     <p class="text-destructive text-center">{error}</p>
 {/if}
 
-<div class="flex flex-wrap justify-center gap-2">
-    {#if isDragging}
-        <div
-            use:portal
-            class="bg-primary/10 border-primary pointer-events-none fixed
-                inset-0 z-50 flex items-center justify-center border-2
-                border-dashed"
+{#if isDragging}
+    <div
+        use:portal
+        class="bg-primary/10 border-primary pointer-events-none fixed inset-0
+            z-50 flex items-center justify-center border-2"
+    >
+        <p
+            class="bg-background text-primary rounded px-4 py-2 font-medium
+                shadow"
         >
-            <p
-                class="bg-background text-primary rounded px-4 py-2 font-medium
-                    shadow"
-            >
-                {m["files.drop-zone"]()}
-            </p>
-        </div>
-    {/if}
-
-    <button
-        class={cn(
-            `bg-primary text-primary-foreground hover:bg-accent-foreground flex
-            cursor-pointer justify-center gap-3 px-4 py-2 shadow-sm sm:w-40`,
-            loading && "bg-muted-foreground"
-        )}
-        onclick={() => fileInput?.click()}
-        disabled={loading}
-        title={m["upload.pick-files"]()}
-    >
-        {#if loading}
-            <LoaderCircle class="animate-spin" />
-        {:else}
-            <FileUp />
-        {/if}
-        {m["upload.files"]()}
-    </button>
-    <button
-        class="hover:bg-muted flex cursor-pointer justify-center gap-3 border
-            px-4 py-2 shadow-sm disabled:opacity-50 sm:w-40"
-        onclick={() => directoryInput?.click()}
-        disabled={loading}
-        title={m["upload.pick-directory"]()}
-    >
-        <FolderUp />
-        {m["upload.directory"]()}
-    </button>
-</div>
+            {m["files.drop-zone"]()}
+        </p>
+    </div>
+{/if}
 
 {#if newFolder}
+    <div class="flex w-full max-w-md gap-2">
+        <button
+            class="bg-primary text-primary-foreground flex min-h-16 flex-1
+                cursor-pointer items-center justify-center text-xl font-semibold
+                hover:opacity-90 disabled:opacity-50"
+            onclick={() => fileInput?.click()}
+            disabled={loading}
+            title={m["upload.pick-files"]()}
+        >
+            {#if loading}
+                <LoaderCircle class="animate-spin" />
+            {:else}
+                {m["upload.files"]()}
+            {/if}
+        </button>
+        <button
+            class="hover:bg-muted flex min-h-16 flex-1 cursor-pointer
+                items-center justify-center border text-xl font-semibold
+                disabled:opacity-50"
+            onclick={() => directoryInput?.click()}
+            disabled={loading}
+            title={m["upload.pick-directory"]()}
+        >
+            {m["upload.directory"]()}
+        </button>
+    </div>
     <ExpirationPicker />
+{:else}
+    <div class="flex flex-wrap justify-center gap-x-6">
+        <button
+            class="hover:text-muted-foreground min-h-11 cursor-pointer
+                disabled:opacity-50"
+            onclick={() => fileInput?.click()}
+            disabled={loading}
+        >
+            {m["upload.add-files"]()}
+        </button>
+        <button
+            class="hover:text-muted-foreground min-h-11 cursor-pointer
+                disabled:opacity-50"
+            onclick={() => directoryInput?.click()}
+            disabled={loading}
+        >
+            {m["upload.add-directory"]()}
+        </button>
+    </div>
 {/if}

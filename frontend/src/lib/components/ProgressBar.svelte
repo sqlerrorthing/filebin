@@ -13,7 +13,7 @@
 </script>
 
 <div
-    class={cn("bg-muted h-1.5 w-full overflow-hidden", className)}
+    class={cn("bg-muted h-0.5 w-full overflow-hidden", className)}
     role="progressbar"
     aria-label={label}
     aria-valuemin={0}

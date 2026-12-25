@@ -1,18 +1,5 @@
 <script lang="ts">
-    import {
-        Check,
-        File,
-        Download,
-        FileImage,
-        FileVideo,
-        FileAudio,
-        FileText,
-        FileArchive,
-        FileCode,
-        FileSpreadsheet,
-        Link,
-        X,
-    } from "@lucide/svelte";
+    import { Check, Download, Link, X } from "@lucide/svelte";
     import { onDestroy } from "svelte";
     import ConfirmButton from "$lib/components/ConfirmButton.svelte";
     import Menu from "$lib/components/Menu.svelte";
@@ -59,7 +46,6 @@
     );
     const fileName = $derived(baseName(file.metadata.path));
     const format = $derived(previewFormat(file));
-    const FileIcon = $derived(getFileIcon(file.metadata.type));
 
     onDestroy(() => fetching?.abort());
 
@@ -108,39 +94,9 @@
             });
         }
     }
-
-    function getFileIcon(mimeType: string = "") {
-        if (mimeType.startsWith("image/")) return FileImage;
-        if (mimeType.startsWith("video/")) return FileVideo;
-        if (mimeType.startsWith("audio/")) return FileAudio;
-        if (mimeType.includes("pdf") || mimeType.includes("text/"))
-            return FileText;
-        if (
-            mimeType.includes("zip") ||
-            mimeType.includes("tar") ||
-            mimeType.includes("compressed")
-        )
-            return FileArchive;
-        if (
-            mimeType.includes("json") ||
-            mimeType.includes("javascript") ||
-            mimeType.includes("html") ||
-            mimeType.includes("xml")
-        )
-            return FileCode;
-        if (
-            mimeType.includes("sheet") ||
-            mimeType.includes("excel") ||
-            mimeType.includes("csv")
-        )
-            return FileSpreadsheet;
-
-        return File;
-    }
 </script>
 
 {#snippet name()}
-    <FileIcon class="h-5 w-5 shrink-0" />
     <span class="min-w-0 truncate" title={file.metadata.path}>
         {fileName}
     </span>
@@ -148,14 +104,14 @@
 
 {#snippet linkIcon()}
     {#if isLinkCopied}
-        <Check class="h-4 w-4 text-green-500" />
+        <Check class="h-5 w-5 text-green-500" />
     {:else}
-        <Link class="h-4 w-4" />
+        <Link class="h-5 w-5" />
     {/if}
 {/snippet}
 
 <div
-    class="flex w-full flex-col gap-1"
+    class="border-border flex w-full flex-col gap-1 border-b"
     role="group"
     aria-label={fileName}
     onpointerenter={() => (isHovered = true)}
@@ -165,14 +121,14 @@
         {#if format}
             <button
                 class="hover:text-muted-foreground flex min-w-0 flex-1
-                    cursor-pointer items-center gap-2 py-1 text-left"
+                    cursor-pointer items-center gap-2 py-3 text-left"
                 onclick={() => load((data) => (preview = data))}
                 title={m["common.actions.preview"]()}
             >
                 {@render name()}
             </button>
         {:else}
-            <div class="flex min-w-0 flex-1 items-center gap-2 py-1">
+            <div class="flex min-w-0 flex-1 items-center gap-2 py-3">
                 {@render name()}
             </div>
         {/if}
@@ -185,24 +141,27 @@
             {#if fetching}
                 <span class="text-sm tabular-nums">{progress}%</span>
                 <button
-                    class="hover:bg-muted cursor-pointer p-2"
+                    class="hover:bg-muted flex h-11 w-11 cursor-pointer
+                        items-center justify-center"
                     onclick={() => fetching?.abort()}
                     title={m["common.actions.cancel"]()}
                 >
-                    <X class="h-4 w-4" />
+                    <X class="h-5 w-5" />
                 </button>
             {:else}
                 <button
-                    class="hover:bg-muted cursor-pointer p-2"
+                    class="hover:bg-muted flex h-11 w-11 cursor-pointer
+                        items-center justify-center"
                     onclick={() => load((data) => saveFile(fileName, data))}
                     title={m["common.actions.download"]()}
                 >
-                    <Download class="h-4 w-4" />
+                    <Download class="h-5 w-5" />
                 </button>
             {/if}
             {#if isShiftHeld && isHovered}
                 <button
-                    class="hover:bg-muted cursor-pointer p-2"
+                    class="hover:bg-muted flex h-11 w-11 cursor-pointer
+                        items-center justify-center"
                     onclick={() => copyRawLink()}
                     title={isLinkCopied
                         ? m["common.actions.copied"]()
@@ -211,10 +170,13 @@
                     {@render linkIcon()}
                 </button>
                 {#if onDelete}
-                    <ConfirmButton onConfirm={handleDelete} class="p-2" />
+                    <ConfirmButton
+                        onConfirm={handleDelete}
+                        class="h-11 min-w-11 justify-center px-3"
+                    />
                 {/if}
             {:else}
-                <Menu class="p-2">
+                <Menu class="flex h-11 w-11 items-center justify-center">
                     {#snippet children(close)}
                         <button
                             class="hover:bg-muted flex cursor-pointer

@@ -12,7 +12,7 @@
     const name = $derived(baseName(upload.path));
 </script>
 
-<div class="flex w-full flex-col gap-1 py-1">
+<div class="border-border flex w-full flex-col gap-1 border-b pt-1 pb-3">
     <div class="flex items-center gap-2">
         <span class="min-w-0 flex-1 truncate" title={upload.path}>
             {name}
@@ -22,20 +22,22 @@
             <span class="font-medium tabular-nums">{upload.percent}%</span>
         {:else if status.canRetry}
             <button
-                class="hover:bg-muted cursor-pointer p-2"
+                class="hover:bg-muted flex h-11 w-11 cursor-pointer items-center
+                    justify-center"
                 onclick={() => uploadStore.retry(upload)}
                 title={m["common.actions.retry"]()}
             >
-                <RotateCcw class="h-4 w-4" />
+                <RotateCcw class="h-5 w-5" />
             </button>
         {/if}
 
         <button
-            class="hover:bg-muted cursor-pointer p-2"
+            class="hover:bg-muted flex h-11 w-11 cursor-pointer items-center
+                justify-center"
             onclick={() => uploadStore.remove(upload)}
             title={m["common.actions.cancel"]()}
         >
-            <X class="h-4 w-4" />
+            <X class="h-5 w-5" />
         </button>
     </div>
 

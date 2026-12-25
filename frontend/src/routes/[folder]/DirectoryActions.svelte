@@ -1,5 +1,6 @@
 <script lang="ts">
     import ConfirmButton from "$lib/components/ConfirmButton.svelte";
+    import Menu from "$lib/components/Menu.svelte";
     import ProgressBar from "$lib/components/ProgressBar.svelte";
     import type { DecryptedFileView } from "$lib/files/download";
     import type { TreeDirectory } from "$lib/files/tree";
@@ -7,7 +8,7 @@
     import type { FolderId } from "$lib/grpc/gen/folder/v1/common_pb";
     import * as m from "$lib/paraglide/messages";
     import { formatBytes } from "$lib/utils";
-    import { FolderDown, X } from "@lucide/svelte";
+    import { Download, X } from "@lucide/svelte";
     import { onDestroy } from "svelte";
 
     let {
@@ -54,24 +55,34 @@
     {#if zip.isActive}
         <span class="text-sm tabular-nums">{zip.percent}%</span>
         <button
-            class="hover:bg-muted cursor-pointer p-2"
+            class="hover:bg-muted flex h-11 w-11 cursor-pointer items-center
+                justify-center"
             onclick={() => zip.cancel()}
             title={m["common.actions.cancel"]()}
         >
-            <X class="h-4 w-4" />
+            <X class="h-5 w-5" />
         </button>
     {:else}
         <button
-            class="hover:bg-muted cursor-pointer p-2"
+            class="hover:bg-muted flex h-11 w-11 cursor-pointer items-center
+                justify-center"
             onclick={() =>
                 zip.start(directory.name, directory.path, files, folderId)}
             title={m["files.download-zip"]()}
         >
-            <FolderDown class="h-4 w-4" />
+            <Download class="h-5 w-5" />
         </button>
     {/if}
     {#if onDelete}
-        <ConfirmButton onConfirm={deleteAll} class="p-2" />
+        <Menu class="flex h-11 w-11 items-center justify-center">
+            {#snippet children(close)}
+                <ConfirmButton
+                    onConfirm={() => deleteAll().finally(close)}
+                    label={m["common.actions.delete"]()}
+                    class="px-3 py-2.5"
+                />
+            {/snippet}
+        </Menu>
     {/if}
 </div>
 {#if zip.isActive}
