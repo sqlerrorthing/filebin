@@ -27,7 +27,7 @@
     "home": {
         "title": "Anonymous file upload",
         "subtitle": "Upload files and folders for free, no account needed",
-        "limits": "Up to {fileSize} per file, {files} files and {folderSize} per folder. Everything is deleted when the time runs out.",
+        "limits": "Up to {fileSize} per file, {files} files and {folderSize} per folder.",
         "encryption": "Files are encrypted in your browser before upload. Only the link holds the key, so send it to people you trust.",
         "enter-code": "I have a folder code"
     },
