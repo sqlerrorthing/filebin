@@ -23,7 +23,7 @@ use id_generator::service::random::RandomIdGeneratorService;
 use sea_orm::{Database, DatabaseConnection, DbErr};
 use sea_orm_migration::migrator::MigratorTrait;
 use secrecy::ExposeSecret;
-use share::service::ShareEvent;
+use share::service::SessionSignal;
 use share::service::basic::BasicShareService;
 use std::time::Duration;
 use tokio::time::{MissedTickBehavior, interval};
@@ -220,8 +220,7 @@ async fn main() -> color_eyre::Result<()> {
     let share_service = BasicShareService::new(
         redis,
         folders_service,
-        CONFIG.share.code_ttl,
-        event_bus::<ShareEvent>(rabbitmq.as_ref(), "share"),
+        event_bus::<SessionSignal>(rabbitmq.as_ref(), "share"),
     );
 
     let grpc_routes = Routes::new(FolderServiceServer::new(BasicGrpcFolderService::new(

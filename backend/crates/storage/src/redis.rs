@@ -1,5 +1,5 @@
 use crate::{SetTtl, Storage};
-use deadpool_redis::redis::{AsyncCommands, RedisResult, SetExpiry, SetOptions};
+use deadpool_redis::redis::{AsyncCommands, ExistenceCheck, RedisResult, SetExpiry, SetOptions};
 use deadpool_redis::{Pool, PoolError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -46,6 +46,25 @@ impl Storage for Pool {
             .map_err(PoolError::Backend)?;
 
         Ok(())
+    }
+
+    async fn set_if_absent<K, V>(&self, key: K, value: &V, ttl: u32) -> Result<bool, Self::Error>
+    where
+        K: Into<String> + Send,
+        V: Serialize + Sync,
+    {
+        let mut conn = self.get().await?;
+        let serialized = postcard::to_allocvec(value)?;
+        let options = SetOptions::default()
+            .conditional_set(ExistenceCheck::NX)
+            .with_expiration(SetExpiry::EX(ttl as u64));
+
+        let reply: Option<String> = conn
+            .set_options(key.into(), serialized, options)
+            .await
+            .map_err(PoolError::Backend)?;
+
+        Ok(reply.is_some())
     }
 
     async fn set_ex<K>(&self, key: K, ttl: Option<u32>) -> Result<bool, Self::Error>

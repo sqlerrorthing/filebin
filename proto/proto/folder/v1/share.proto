@@ -11,16 +11,23 @@ service ShareService {
   rpc Join (JoinRequest) returns (stream ShareEvent);
 
   rpc SendKey (SendKeyRequest) returns (SendKeyResponse);
+
+  // Closes the session at once, without waiting for the participant to come back
+  rpc Leave (LeaveRequest) returns (google.protobuf.Empty);
 }
 
 message ShareRequest {
   required FolderId folder_id = 1;
   required bytes public_key = 2;
+  // Set to return to the session after a lost connection
+  optional string session_id = 3;
 }
 
 message JoinRequest {
   required string code = 1;
   required bytes public_key = 2;
+  // Set to return to the session after a lost connection
+  optional string session_id = 3;
 }
 
 message SendKeyRequest {
@@ -32,11 +39,17 @@ message SendKeyResponse {
   required bool success = 1;
 }
 
+message LeaveRequest {
+  required string session_id = 1;
+  required bytes public_key = 2;
+}
+
+// A message without an event only keeps the connection alive
 message ShareEvent {
   required string session_id = 1;
 
   oneof event {
-    CodeRotatedEvent code_rotated = 2;
+    CodeIssuedEvent code_issued = 2;
 
     ReceiverJoinedEvent receiver_joined = 3;
 
@@ -48,9 +61,9 @@ message ShareEvent {
   }
 }
 
-message CodeRotatedEvent {
+message CodeIssuedEvent {
   required string code = 1;
-  required int32 ttl_seconds = 2;
+  reserved 2;
 }
 
 message ReceiverJoinedEvent {

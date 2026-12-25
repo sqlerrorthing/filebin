@@ -6,6 +6,12 @@
         ShareRequestSchema,
         SendKeyRequestSchema,
     } from "$lib/grpc/gen/folder/v1/share_pb";
+    import { Code, ConnectError } from "@connectrpc/connect";
+    import {
+        ShareConnection,
+        describeShareError,
+        retryRequest,
+    } from "$lib/share.svelte";
     import {
         generateEcdhKeyPair,
         exportPublicKey,
@@ -13,20 +19,20 @@
         generateSasEmojis,
         encryptFolderKey,
     } from "$lib/crypt/share";
-    import { LoaderCircle, Check, ShieldCheck, Copy, X } from "@lucide/svelte";
+    import { LoaderCircle, X } from "@lucide/svelte";
     import { onDestroy } from "svelte";
     import * as m from "$lib/paraglide/messages";
+    import SasEmojis from "./SasEmojis.svelte";
 
     let { onClose } = $props<{ onClose: () => void }>();
 
     type ShareState =
         | { step: "loading" }
-        | { step: "waiting"; code: string; ttl: number }
+        | { step: "waiting"; code: string }
         | {
               step: "sas";
               emojis: string[];
               sharedSecretKey: CryptoKey;
-              sessionId: string;
           }
         | { step: "success" }
         | { step: "error"; message: string };
@@ -34,149 +40,126 @@
     let shareState = $state<ShareState>({ step: "loading" });
     let copied = $state(false);
 
-    let secondsLeft = $state(0);
-
     // The receiver leaves the session right after it gets the key, so the session
     // can be closed before the response to `sendKey` arrives
     let isSendingKey = false;
 
-    $effect(() => {
-        if (shareState.step !== "waiting") return;
+    let connection = $state<ShareConnection | null>(null);
+    let isDestroyed = false;
 
-        secondsLeft = shareState.ttl;
-
-        const interval = setInterval(() => {
-            secondsLeft = Math.max(0, secondsLeft - 1);
-            if (secondsLeft === 0) {
-                clearInterval(interval);
-            }
-        }, 1000);
-
-        return () => clearInterval(interval);
+    onDestroy(() => {
+        isDestroyed = true;
+        connection?.close();
     });
-
-    let formattedTime = $derived(() => {
-        const minutes = Math.floor(secondsLeft / 60);
-        const seconds = secondsLeft % 60;
-        return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-    });
-
-    const abortController = new AbortController();
-    onDestroy(() => abortController.abort());
-
-    function handleClose() {
-        abortController.abort();
-        onClose();
-    }
 
     function showError(message: string) {
+        connection?.close();
         shareState = { step: "error", message };
     }
 
     async function startSharing() {
-        if (!activeFolder.id || !activeFolder.key) {
+        const { id: folderId, key } = activeFolder;
+        if (!folderId || !key) {
             return showError("No active folder or key");
         }
 
-        try {
-            shareState = { step: "loading" };
-            const keyPair = await generateEcdhKeyPair();
-            const pubKeyBytes = await exportPublicKey(keyPair.publicKey);
+        connection?.close();
+        const current = new ShareConnection();
+        connection = current;
+        shareState = { step: "loading" };
 
-            const stream = shareClient.share(
-                create(ShareRequestSchema, {
-                    folderId: activeFolder.id,
-                    publicKey: pubKeyBytes,
-                }),
-                { signal: abortController.signal }
+        try {
+            const keyPair = await generateEcdhKeyPair();
+            const publicKey = await exportPublicKey(keyPair.publicKey);
+
+            const events = current.events(publicKey, (sessionId, signal) =>
+                shareClient.share(
+                    create(ShareRequestSchema, {
+                        folderId,
+                        publicKey,
+                        sessionId,
+                    }),
+                    { signal }
+                )
             );
 
-            for await (const resp of stream) {
-                const sessionId = resp.sessionId;
-
-                switch (resp.event.case) {
-                    case "codeRotated":
-                        if (
-                            shareState.step === "loading" ||
-                            shareState.step === "waiting"
-                        ) {
-                            shareState = {
-                                step: "waiting",
-                                code: resp.event.value.code,
-                                ttl: resp.event.value.ttlSeconds,
-                            };
-                        }
+            for await (const event of events) {
+                switch (event.case) {
+                    case "codeIssued":
+                        shareState = {
+                            step: "waiting",
+                            code: event.value.code,
+                        };
                         break;
 
                     case "receiverJoined": {
+                        // It comes again after each reconnection
+                        if (isSendingKey || shareState.step === "sas") break;
+
                         const sharedSecretKey = await deriveSharedSecretKey(
                             keyPair.privateKey,
-                            resp.event.value.receiverPublicKey
+                            event.value.receiverPublicKey
                         );
                         const emojis = await generateSasEmojis(sharedSecretKey);
+                        if (current.isClosed) return;
 
-                        shareState = {
-                            step: "sas",
-                            emojis,
-                            sharedSecretKey,
-                            sessionId,
-                        };
+                        shareState = { step: "sas", emojis, sharedSecretKey };
                         break;
                     }
 
                     case "sessionClosed":
-                        if (
-                            !isSendingKey &&
-                            (shareState.step as ShareState["step"]) !==
-                                "success"
-                        )
-                            handleClose();
+                        if (!isSendingKey) {
+                            showError(m["share.session.closed"]());
+                        }
                         return;
                 }
             }
+        } catch (e) {
+            if (current.isClosed || isSendingKey) return;
 
+            // The connection was lost for too long while nobody had joined
             if (
-                !abortController.signal.aborted &&
-                !isSendingKey &&
-                (shareState.step as ShareState["step"]) !== "success"
+                shareState.step === "waiting" &&
+                e instanceof ConnectError &&
+                e.code === Code.NotFound
             ) {
-                showError(m["share.session.closed"]());
+                return startSharing();
             }
-        } catch (e: any) {
-            if (
-                abortController.signal.aborted ||
-                isSendingKey ||
-                (shareState.step as ShareState["step"]) === "success"
-            )
-                return;
-            showError(e?.message || String(e));
+
+            showError(describeShareError(e));
         }
     }
 
     async function confirmAndSendKey() {
-        if (shareState.step !== "sas" || !activeFolder.key) return;
+        const sessionId = connection?.sessionId;
+        if (shareState.step !== "sas" || !activeFolder.key || !sessionId) {
+            return;
+        }
 
-        const { sharedSecretKey, sessionId } = shareState;
+        const { sharedSecretKey } = shareState;
 
         try {
             isSendingKey = true;
             shareState = { step: "loading" };
-            const encryptedKey = await encryptFolderKey(
+            const encryptedFolderKey = await encryptFolderKey(
                 sharedSecretKey,
                 activeFolder.key
             );
 
-            await shareClient.sendKey(
-                create(SendKeyRequestSchema, {
-                    sessionId,
-                    encryptedFolderKey: encryptedKey,
-                })
+            await retryRequest(() =>
+                shareClient.sendKey(
+                    create(SendKeyRequestSchema, {
+                        sessionId,
+                        encryptedFolderKey,
+                    }),
+                    { timeoutMs: 10_000 }
+                )
             );
 
+            connection?.close();
             shareState = { step: "success" };
-        } catch (e: any) {
-            if (abortController.signal.aborted) return;
-            showError(e?.message || String(e));
+        } catch (e) {
+            if (!isDestroyed) showError(describeShareError(e));
         } finally {
             isSendingKey = false;
         }
@@ -191,119 +174,101 @@
     startSharing();
 </script>
 
+<svelte:window onkeydown={(e) => e.key === "Escape" && onClose()} />
+
+{#snippet action(label: string, onclick: () => void)}
+    <button
+        class="bg-primary text-primary-foreground min-h-16 w-full cursor-pointer
+            px-4 text-xl font-semibold text-balance hover:opacity-90"
+        {onclick}
+    >
+        {label}
+    </button>
+{/snippet}
+
 <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto
+        bg-black/80 p-5"
 >
     <div
-        class="bg-card relative flex w-full max-w-md flex-col gap-4 border p-6
-            shadow-lg"
+        class="bg-background border-border m-auto flex w-full max-w-md flex-col
+            gap-6 border p-5"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="share-title"
     >
-        <button
-            class="text-muted-foreground hover:text-foreground absolute top-4
-                right-4 cursor-pointer"
-            onclick={handleClose}
+        <div class="flex items-center justify-between gap-2">
+            <h2 id="share-title" class="text-2xl font-bold tracking-tight">
+                {m["share.modal.title"]()}
+            </h2>
+            <button
+                class="hover:bg-muted -mr-3 flex h-11 w-11 shrink-0
+                    cursor-pointer items-center justify-center"
+                onclick={onClose}
+                title={m["common.actions.close"]()}
+            >
+                <X class="h-5 w-5" />
+            </button>
+        </div>
+
+        <div
+            class="flex min-h-48 flex-col items-center justify-center gap-6
+                text-center"
         >
-            <X class="h-5 w-5" />
-        </button>
-
-        <h2 class="flex items-center gap-2 text-xl font-bold">
-            <ShieldCheck class="text-primary h-6 w-6" />
-            {m["share.modal.title"]()}
-        </h2>
-
-        {#if shareState.step === "loading"}
-            <div class="flex flex-col items-center justify-center gap-3 py-8">
-                <LoaderCircle class="text-primary h-8 w-8 animate-spin" />
-                <p class="text-muted-foreground">{m["share.session.init"]()}</p>
-            </div>
-        {:else if shareState.step === "waiting"}
-            {@const waitingState = shareState}
-            <div class="flex flex-col items-center justify-center gap-4 py-6">
-                <p class="text-muted-foreground text-center text-sm">
+            {#if shareState.step === "loading"}
+                <LoaderCircle class="h-8 w-8 animate-spin" />
+            {:else if shareState.step === "waiting"}
+                {@const { code } = shareState}
+                <p class="text-muted-foreground text-balance">
                     {m["share.modal.action-hint"]()}
                 </p>
-                <div class="bg-muted flex items-center gap-3 p-4">
-                    <span class="font-mono text-3xl font-bold tracking-widest"
-                        >{waitingState.code}</span
+                <div class="flex flex-col items-center gap-1">
+                    <span
+                        class="text-5xl font-bold tracking-widest"
+                        data-testid="share-code"
                     >
-                    <button
-                        class="hover:bg-background cursor-pointer border p-2"
-                        onclick={() => copyCode(waitingState.code)}
-                        title={m["common.actions.copy-code"]()}
-                    >
-                        {#if copied}
-                            <Check class="h-5 w-5 text-green-500" />
-                        {:else}
-                            <Copy class="h-5 w-5" />
-                        {/if}
-                    </button>
+                        {code}
+                    </span>
+                    {#if connection?.isReconnecting}
+                        <span class="text-muted-foreground text-sm">
+                            {m["share.session.reconnecting"]()}
+                        </span>
+                    {/if}
                 </div>
-                <div
-                    class="text-muted-foreground flex items-center gap-2
-                        text-xs"
-                >
-                    <LoaderCircle class="h-3 w-3 animate-spin" />
-                    <span>{formattedTime()}</span>
-                </div>
-            </div>
-        {:else if shareState.step === "sas"}
-            <div class="flex flex-col items-center justify-center gap-4 py-4">
-                <div class="bg-primary/10 text-primary p-3 text-center text-sm">
+                {@render action(
+                    copied
+                        ? m["common.actions.copied"]()
+                        : m["common.actions.copy-code"](),
+                    () => copyCode(code)
+                )}
+            {:else if shareState.step === "sas"}
+                <p class="text-muted-foreground text-balance">
                     {m["share.verification.match-prompt"]()}
-                </div>
-                <div
-                    class="bg-muted flex max-w-full flex-wrap items-center
-                        justify-center gap-2 p-4 sm:gap-4"
-                >
-                    {#each shareState.emojis as emoji}
-                        <span class="text-2xl select-none sm:text-4xl"
-                            >{emoji}</span
-                        >
-                    {/each}
-                </div>
-                <p class="text-muted-foreground text-center text-xs">
-                    {m["share.verification.instruction"]()}
                 </p>
+                <SasEmojis emojis={shareState.emojis} />
+                {@render action(
+                    m["share.verification.confirm-btn"](),
+                    confirmAndSendKey
+                )}
+                <!-- A stranger has guessed the code: start again with another one -->
                 <button
-                    class="bg-primary text-primary-foreground flex w-full
-                        cursor-pointer items-center justify-center gap-2 py-2
-                        font-medium hover:opacity-90"
-                    onclick={confirmAndSendKey}
+                    class="hover:text-muted-foreground -my-3 min-h-11
+                        cursor-pointer"
+                    onclick={startSharing}
                 >
-                    <Check class="h-4 w-4" />
-                    {m["share.verification.confirm-btn"]()}
+                    {m["share.verification.reject-btn"]()}
                 </button>
-            </div>
-        {:else if shareState.step === "success"}
-            <div class="flex flex-col items-center justify-center gap-4 py-8">
-                <div
-                    class="flex h-12 w-12 items-center justify-center
-                        text-green-500"
-                >
-                    <Check class="h-6 w-6" />
-                </div>
-                <p class="text-center font-medium">
+            {:else if shareState.step === "success"}
+                <p class="text-xl font-semibold">
                     {m["share.session.success"]()}
                 </p>
-                <button
-                    class="bg-muted hover:bg-muted/80 cursor-pointer px-4 py-2
-                        text-sm"
-                    onclick={handleClose}
-                >
-                    {m["common.actions.close"]()}
-                </button>
-            </div>
-        {:else if shareState.step === "error"}
-            <div class="flex flex-col items-center justify-center gap-4 py-6">
-                <p class="text-destructive text-center">{shareState.message}</p>
-                <button
-                    class="bg-muted hover:bg-muted/80 cursor-pointer px-4 py-2
-                        text-sm"
-                    onclick={handleClose}
-                >
-                    {m["common.actions.close"]()}
-                </button>
-            </div>
-        {/if}
+                {@render action(m["common.actions.close"](), onClose)}
+            {:else if shareState.step === "error"}
+                <p class="text-destructive text-balance" role="alert">
+                    {shareState.message}
+                </p>
+                {@render action(m["share.session.new-code"](), startSharing)}
+            {/if}
+        </div>
     </div>
 </div>

@@ -1,7 +1,7 @@
 use crate::schema::ResultExt;
 use crate::schema::api::folder::v1::folder_update::Update;
 use crate::schema::api::folder::v1::{
-    Algorithm, CodeRotatedEvent, EncryptedBlobs, EncryptedKeyReceivedEvent, EncryptedVault,
+    Algorithm, CodeIssuedEvent, EncryptedBlobs, EncryptedKeyReceivedEvent, EncryptedVault,
     FileDeleted, FileId, FileMetadata, FileView, Folder, FolderId, FolderName, FolderNameChanged,
     FolderToken, NewFile, ReceiverJoinedEvent, SessionConnectedEvent, Version, share_event,
 };
@@ -43,33 +43,34 @@ impl From<FolderUpdateKind> for Update {
     }
 }
 
-impl From<ShareEvent> for share_event::Event {
-    fn from(event: ShareEvent) -> Self {
-        match event {
-            ShareEvent::CodeRotated { code, ttl_seconds } => Self::CodeRotated(CodeRotatedEvent {
-                code: code.into_inner(),
-                ttl_seconds,
-            }),
-            ShareEvent::ReceiverJoined {
-                receiver_public_key,
-            } => Self::ReceiverJoined(ReceiverJoinedEvent {
-                receiver_public_key: receiver_public_key.into_inner(),
-            }),
-            ShareEvent::SessionConnected { sender_public_key } => {
-                Self::SessionConnected(SessionConnectedEvent {
-                    sender_public_key: sender_public_key.into_inner(),
-                })
-            }
-            ShareEvent::KeyReceived {
-                encrypted_folder_key,
-                folder_public_id,
-            } => Self::KeyReceived(EncryptedKeyReceivedEvent {
-                encrypted_folder_key,
-                folder_id: folder_public_id.into(),
-            }),
-            ShareEvent::SessionClosed => Self::SessionClosed(Empty {}),
+/// A keep-alive is a message without an event, so older clients ignore it
+pub fn share_event_to_proto(event: ShareEvent) -> Option<share_event::Event> {
+    use share_event::Event;
+
+    Some(match event {
+        ShareEvent::CodeIssued { code } => Event::CodeIssued(CodeIssuedEvent {
+            code: code.into_inner(),
+        }),
+        ShareEvent::ReceiverJoined {
+            receiver_public_key,
+        } => Event::ReceiverJoined(ReceiverJoinedEvent {
+            receiver_public_key: receiver_public_key.into_inner(),
+        }),
+        ShareEvent::SessionConnected { sender_public_key } => {
+            Event::SessionConnected(SessionConnectedEvent {
+                sender_public_key: sender_public_key.into_inner(),
+            })
         }
-    }
+        ShareEvent::KeyReceived {
+            encrypted_folder_key,
+            folder_public_id,
+        } => Event::KeyReceived(EncryptedKeyReceivedEvent {
+            encrypted_folder_key,
+            folder_id: folder_public_id.into(),
+        }),
+        ShareEvent::SessionClosed => Event::SessionClosed(Empty {}),
+        ShareEvent::KeepAlive => return None,
+    })
 }
 
 impl From<models::files::PublicId> for FileId {

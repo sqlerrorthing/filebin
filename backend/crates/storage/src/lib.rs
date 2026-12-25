@@ -31,6 +31,14 @@ pub trait Storage: Clone {
         K: Into<String> + Send,
         V: Serialize + Sync;
 
+    /// Returns false and changes nothing if the key already exists
+    #[result]
+    async fn set_if_absent<K, V>(&self, key: K, value: &V, ttl: u32) -> bool
+    where
+        K: Into<String> + Send,
+        V: Serialize + Sync;
+
+    /// Returns whether the key exists
     #[result]
     async fn set_ex<K>(&self, key: K, ttl: Option<u32>) -> bool
     where

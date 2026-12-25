@@ -13,7 +13,6 @@ pub struct Config {
     pub cors: CorsOrigins,
     pub jwt: Jwt,
     pub caches: Caches,
-    pub share: Share,
     pub redis: Redis,
     pub rabbitmq: Rabbitmq,
     pub limits: Limits,
@@ -34,12 +33,6 @@ pub struct Caches {
     pub folders: Duration,
     #[serde(with = "humantime_serde")]
     pub files: Duration,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Share {
-    #[serde(with = "humantime_serde")]
-    pub code_ttl: Duration,
 }
 
 #[derive(Debug, Clone, Deserialize)]

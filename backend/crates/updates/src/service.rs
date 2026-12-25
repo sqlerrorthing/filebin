@@ -29,7 +29,6 @@ pub enum FolderUpdateKind {
 
 impl Event for FolderUpdate {
     type Topic = folders::Id;
-    type State = ();
 
     fn is_last(&self) -> bool {
         matches!(self.kind, FolderUpdateKind::FolderDeleted { .. })

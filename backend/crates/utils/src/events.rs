@@ -22,28 +22,17 @@ impl<T> Topic for T where
 pub trait Event: Debug + Clone + Serialize + DeserializeOwned + Send + Sync + 'static {
     type Topic: Topic;
 
-    /// State shared by all subscribers of the topic on this instance
-    type State: Debug + Default + Clone + Send + Sync + 'static;
-
     /// Whether this is the last event of its topic
     fn is_last(&self) -> bool;
 }
 
 pub type EventStream<E> = Pin<Box<dyn Stream<Item = E> + Send + Sync>>;
 
-pub struct Subscription<E: Event> {
-    /// Ends after the last event of the topic. Drop it to unsubscribe
-    pub events: EventStream<E>,
-    pub state: E::State,
-}
-
 /// Delivers events to the subscribers of their topics
 #[service]
 pub trait EventBus<E: Event> {
-    fn subscribe(&self, topic: E::Topic) -> Subscription<E>;
-
-    /// Returns None if nobody is subscribed to the topic on this instance
-    fn state(&self, topic: &E::Topic) -> Option<E::State>;
+    /// The stream ends after the last event of the topic. Drop it to unsubscribe
+    fn subscribe(&self, topic: E::Topic) -> EventStream<E>;
 
     fn publish(&self, topic: E::Topic, event: E);
 
