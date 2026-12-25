@@ -10,7 +10,7 @@ pub struct BasicUpdatesService<B> {
 
 impl<B: EventBus<FolderUpdate>> UpdatesService for BasicUpdatesService<B> {
     fn subscribe_folder(&self, folder_id: folders::Id) -> EventStream<FolderUpdate> {
-        self.bus.subscribe(folder_id).events
+        self.bus.subscribe(folder_id)
     }
 
     fn fire(&self, folder_id: folders::Id, kind: FolderUpdateKind) {

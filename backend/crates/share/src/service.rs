@@ -6,11 +6,12 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use service::service;
 use thiserror::Error;
-use tokio_util::sync::CancellationToken;
 use utils::events::{Event, EventStream};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a participant of the session sees.
+/// The same event can come again after the participant reconnects
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareEvent {
     CodeRotated {
         code: Code,
@@ -27,16 +28,23 @@ pub enum ShareEvent {
         folder_public_id: folders::PublicId,
     },
     SessionClosed,
+    /// Nothing has changed. Keeps proxies from closing an idle connection
+    /// and lets the client notice a dead one
+    KeepAlive,
 }
 
-impl Event for ShareEvent {
+/// Tells the connections of the session to read its state again
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SessionSignal {
+    Changed,
+    Closed,
+}
+
+impl Event for SessionSignal {
     type Topic = SessionId;
 
-    /// Stops the rotation of the session code
-    type State = CancellationToken;
-
     fn is_last(&self) -> bool {
-        matches!(self, ShareEvent::SessionClosed)
+        matches!(self, SessionSignal::Closed)
     }
 }
 
@@ -87,6 +95,8 @@ pub struct Code(String);
 pub enum InitiateSessionError {
     #[error("folder not found")]
     FolderNotFound,
+    #[error("session not found")]
+    SessionNotFound,
 }
 
 #[derive(Debug, Error)]
@@ -103,6 +113,14 @@ pub enum SendKeyError {
     SessionNotFound,
 }
 
+#[derive(Debug, Error)]
+pub enum LeaveSessionError {
+    #[error("session not found")]
+    SessionNotFound,
+}
+
+/// Dropping an event stream does not close the session at once: the participant
+/// has some time to come back with `resume` and the same public key
 #[service]
 pub trait ShareService {
     type Error;
@@ -112,6 +130,7 @@ pub trait ShareService {
         &self,
         folder_id: folders::PublicId,
         public_key: SenderPublicKey,
+        resume: Option<SessionId>,
     ) -> (SessionId, EventStream<ShareEvent>);
 
     #[result(JoinSessionError)]
@@ -119,8 +138,13 @@ pub trait ShareService {
         &self,
         code: Code,
         public_key: ReceiverPublicKey,
+        resume: Option<SessionId>,
     ) -> (SessionId, EventStream<ShareEvent>);
 
     #[result(SendKeyError)]
     async fn send_key(&self, session_id: SessionId, folder_key: Bytes);
+
+    /// `public_key` tells which of the participants leaves
+    #[result(LeaveSessionError)]
+    async fn leave_session(&self, session_id: SessionId, public_key: Bytes);
 }

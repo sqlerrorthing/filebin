@@ -6,6 +6,12 @@
         ShareRequestSchema,
         SendKeyRequestSchema,
     } from "$lib/grpc/gen/folder/v1/share_pb";
+    import { Code, ConnectError } from "@connectrpc/connect";
+    import {
+        ShareConnection,
+        describeShareError,
+        retryRequest,
+    } from "$lib/share.svelte";
     import {
         generateEcdhKeyPair,
         exportPublicKey,
@@ -26,7 +32,6 @@
               step: "sas";
               emojis: string[];
               sharedSecretKey: CryptoKey;
-              sessionId: string;
           }
         | { step: "success" }
         | { step: "error"; message: string };
@@ -61,122 +66,123 @@
         return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     });
 
-    const abortController = new AbortController();
-    onDestroy(() => abortController.abort());
+    let connection = $state<ShareConnection | null>(null);
+    let isDestroyed = false;
 
-    function handleClose() {
-        abortController.abort();
-        onClose();
-    }
+    onDestroy(() => {
+        isDestroyed = true;
+        connection?.close();
+    });
 
     function showError(message: string) {
+        connection?.close();
         shareState = { step: "error", message };
     }
 
     async function startSharing() {
-        if (!activeFolder.id || !activeFolder.key) {
+        const { id: folderId, key } = activeFolder;
+        if (!folderId || !key) {
             return showError("No active folder or key");
         }
 
-        try {
-            shareState = { step: "loading" };
-            const keyPair = await generateEcdhKeyPair();
-            const pubKeyBytes = await exportPublicKey(keyPair.publicKey);
+        connection?.close();
+        const current = new ShareConnection();
+        connection = current;
+        shareState = { step: "loading" };
 
-            const stream = shareClient.share(
-                create(ShareRequestSchema, {
-                    folderId: activeFolder.id,
-                    publicKey: pubKeyBytes,
-                }),
-                { signal: abortController.signal }
+        try {
+            const keyPair = await generateEcdhKeyPair();
+            const publicKey = await exportPublicKey(keyPair.publicKey);
+
+            const events = current.events(publicKey, (sessionId, signal) =>
+                shareClient.share(
+                    create(ShareRequestSchema, {
+                        folderId,
+                        publicKey,
+                        sessionId,
+                    }),
+                    { signal }
+                )
             );
 
-            for await (const resp of stream) {
-                const sessionId = resp.sessionId;
-
-                switch (resp.event.case) {
+            for await (const event of events) {
+                switch (event.case) {
                     case "codeRotated":
-                        if (
-                            shareState.step === "loading" ||
-                            shareState.step === "waiting"
-                        ) {
-                            shareState = {
-                                step: "waiting",
-                                code: resp.event.value.code,
-                                ttl: resp.event.value.ttlSeconds,
-                            };
-                        }
+                        shareState = {
+                            step: "waiting",
+                            code: event.value.code,
+                            ttl: event.value.ttlSeconds,
+                        };
                         break;
 
                     case "receiverJoined": {
+                        // It comes again after each reconnection
+                        if (isSendingKey || shareState.step === "sas") break;
+
                         const sharedSecretKey = await deriveSharedSecretKey(
                             keyPair.privateKey,
-                            resp.event.value.receiverPublicKey
+                            event.value.receiverPublicKey
                         );
                         const emojis = await generateSasEmojis(sharedSecretKey);
+                        if (current.isClosed) return;
 
-                        shareState = {
-                            step: "sas",
-                            emojis,
-                            sharedSecretKey,
-                            sessionId,
-                        };
+                        shareState = { step: "sas", emojis, sharedSecretKey };
                         break;
                     }
 
                     case "sessionClosed":
-                        if (
-                            !isSendingKey &&
-                            (shareState.step as ShareState["step"]) !==
-                                "success"
-                        )
-                            handleClose();
+                        if (!isSendingKey) {
+                            showError(m["share.session.closed"]());
+                        }
                         return;
                 }
             }
+        } catch (e) {
+            if (current.isClosed || isSendingKey) return;
 
+            // The connection was lost for too long while nobody had joined
             if (
-                !abortController.signal.aborted &&
-                !isSendingKey &&
-                (shareState.step as ShareState["step"]) !== "success"
+                shareState.step === "waiting" &&
+                e instanceof ConnectError &&
+                e.code === Code.NotFound
             ) {
-                showError(m["share.session.closed"]());
+                return startSharing();
             }
-        } catch (e: any) {
-            if (
-                abortController.signal.aborted ||
-                isSendingKey ||
-                (shareState.step as ShareState["step"]) === "success"
-            )
-                return;
-            showError(e?.message || String(e));
+
+            showError(describeShareError(e));
         }
     }
 
     async function confirmAndSendKey() {
-        if (shareState.step !== "sas" || !activeFolder.key) return;
+        const sessionId = connection?.sessionId;
+        if (shareState.step !== "sas" || !activeFolder.key || !sessionId) {
+            return;
+        }
 
-        const { sharedSecretKey, sessionId } = shareState;
+        const { sharedSecretKey } = shareState;
 
         try {
             isSendingKey = true;
             shareState = { step: "loading" };
-            const encryptedKey = await encryptFolderKey(
+            const encryptedFolderKey = await encryptFolderKey(
                 sharedSecretKey,
                 activeFolder.key
             );
 
-            await shareClient.sendKey(
-                create(SendKeyRequestSchema, {
-                    sessionId,
-                    encryptedFolderKey: encryptedKey,
-                })
+            await retryRequest(() =>
+                shareClient.sendKey(
+                    create(SendKeyRequestSchema, {
+                        sessionId,
+                        encryptedFolderKey,
+                    }),
+                    { timeoutMs: 10_000 }
+                )
             );
 
+            connection?.close();
             shareState = { step: "success" };
-        } catch (e: any) {
-            if (abortController.signal.aborted) return;
-            showError(e?.message || String(e));
+        } catch (e) {
+            if (!isDestroyed) showError(describeShareError(e));
         } finally {
             isSendingKey = false;
         }
@@ -201,7 +207,7 @@
         <button
             class="text-muted-foreground hover:text-foreground absolute top-4
                 right-4 cursor-pointer"
-            onclick={handleClose}
+            onclick={onClose}
         >
             <X class="h-5 w-5" />
         </button>
@@ -243,7 +249,11 @@
                         text-xs"
                 >
                     <LoaderCircle class="h-3 w-3 animate-spin" />
-                    <span>{formattedTime()}</span>
+                    <span>
+                        {connection?.isReconnecting
+                            ? m["share.session.reconnecting"]()
+                            : formattedTime()}
+                    </span>
                 </div>
             </div>
         {:else if shareState.step === "sas"}
@@ -288,7 +298,7 @@
                 <button
                     class="bg-muted hover:bg-muted/80 cursor-pointer px-4 py-2
                         text-sm"
-                    onclick={handleClose}
+                    onclick={onClose}
                 >
                     {m["common.actions.close"]()}
                 </button>
@@ -297,11 +307,11 @@
             <div class="flex flex-col items-center justify-center gap-4 py-6">
                 <p class="text-destructive text-center">{shareState.message}</p>
                 <button
-                    class="bg-muted hover:bg-muted/80 cursor-pointer px-4 py-2
-                        text-sm"
-                    onclick={handleClose}
+                    class="bg-primary text-primary-foreground cursor-pointer
+                        px-4 py-2 text-sm hover:opacity-90"
+                    onclick={startSharing}
                 >
-                    {m["common.actions.close"]()}
+                    {m["share.session.new-code"]()}
                 </button>
             </div>
         {/if}

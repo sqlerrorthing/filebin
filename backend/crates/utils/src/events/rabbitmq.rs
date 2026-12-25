@@ -1,5 +1,5 @@
 use super::local::LocalEventBus;
-use super::{Event, EventBus, Subscription, Topic};
+use super::{Event, EventBus, EventStream, Topic};
 use amqprs::channel::{
     BasicConsumeArguments, BasicPublishArguments, Channel, ExchangeDeclareArguments,
     QueueBindArguments, QueueDeclareArguments, QueueUnbindArguments,
@@ -86,21 +86,14 @@ impl<E: Event> RabbitMQEventBus<E> {
 }
 
 impl<E: Event> EventBus<E> for RabbitMQEventBus<E> {
-    fn subscribe(&self, topic: E::Topic) -> Subscription<E> {
+    fn subscribe(&self, topic: E::Topic) -> EventStream<E> {
         let guard = self.bindings.acquire(topic.clone());
-        let Subscription { events, state } = self.local.subscribe(topic);
+        let events = self.local.subscribe(topic);
 
-        Subscription {
-            events: Box::pin(events.inspect(move |_| {
-                // Lives as long as the stream
-                let _guard = &guard;
-            })),
-            state,
-        }
-    }
-
-    fn state(&self, topic: &E::Topic) -> Option<E::State> {
-        self.local.state(topic)
+        Box::pin(events.inspect(move |_| {
+            // Lives as long as the stream
+            let _guard = &guard;
+        }))
     }
 
     fn publish(&self, topic: E::Topic, event: E) {

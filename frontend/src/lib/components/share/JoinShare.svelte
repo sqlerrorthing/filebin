@@ -2,6 +2,8 @@
     import { shareClient } from "$lib/grpc";
     import { create } from "@bufbuild/protobuf";
     import { JoinRequestSchema } from "$lib/grpc/gen/folder/v1/share_pb";
+    import { Code, ConnectError } from "@connectrpc/connect";
+    import { ShareConnection, describeShareError } from "$lib/share.svelte";
     import {
         generateEcdhKeyPair,
         exportPublicKey,
@@ -13,23 +15,16 @@
     import { LoaderCircle } from "@lucide/svelte";
     import { goto } from "$app/navigation";
     import { localizeHref } from "$lib/paraglide/runtime";
-    import { onDestroy, tick } from "svelte";
+    import { onDestroy } from "svelte";
     import * as m from "$lib/paraglide/messages";
     import CodeInput from "$lib/components/share/join-share/CodeInput.svelte";
 
     const digits = 6;
 
     let isOpen = $state(false);
-    let root = $state<HTMLElement | null>(null);
-
-    async function open() {
-        isOpen = true;
-        await tick();
-        root?.querySelector("input")?.focus();
-    }
 
     type JoinState =
-        | { step: "input"; errorMessage?: string }
+        | { step: "input" }
         | { step: "connecting" }
         | { step: "sas"; emojis: string[] }
         | { step: "decrypting" }
@@ -37,15 +32,13 @@
 
     let joinState = $state<JoinState>({ step: "input" });
 
-    let abortController: AbortController | null = null;
+    let connection = $state<ShareConnection | null>(null);
 
     onDestroy(() => cancelSession());
 
     function cancelSession() {
-        if (abortController) {
-            abortController.abort();
-            abortController = null;
-        }
+        connection?.close();
+        connection = null;
         joinState = { step: "input" };
     }
 
@@ -53,39 +46,35 @@
         joinState = { step: "error", message };
     }
 
-    async function handleJoin(code: string): Promise<boolean> {
-        abortController?.abort();
+    async function handleJoin(code: string) {
+        cancelSession();
+        joinState = { step: "connecting" };
 
-        const controller = new AbortController();
-        abortController = controller;
+        const current = new ShareConnection();
+        connection = current;
 
         try {
-            joinState = { step: "connecting" };
-
             const keyPair = await generateEcdhKeyPair();
-            const pubKeyBytes = await exportPublicKey(keyPair.publicKey);
+            const publicKey = await exportPublicKey(keyPair.publicKey);
 
-            const stream = shareClient.join(
-                create(JoinRequestSchema, {
-                    code,
-                    publicKey: pubKeyBytes,
-                }),
-                { signal: controller.signal }
+            const events = current.events(publicKey, (sessionId, signal) =>
+                shareClient.join(
+                    create(JoinRequestSchema, { code, publicKey, sessionId }),
+                    { signal }
+                )
             );
 
             let sharedSecretKey: CryptoKey | null = null;
 
-            for await (const resp of stream) {
-                if (controller.signal.aborted) return false;
-
-                switch (resp.event.case) {
+            for await (const event of events) {
+                switch (event.case) {
                     case "sessionConnected": {
-                        const senderPk = resp.event.value.senderPublicKey;
                         sharedSecretKey = await deriveSharedSecretKey(
                             keyPair.privateKey,
-                            senderPk
+                            event.value.senderPublicKey
                         );
                         const emojis = await generateSasEmojis(sharedSecretKey);
+                        if (current.isClosed) return;
                         joinState = { step: "sas", emojis };
                         break;
                     }
@@ -93,52 +82,50 @@
                     case "keyReceived": {
                         joinState = { step: "decrypting" };
 
-                        const { encryptedFolderKey, folderId } =
-                            resp.event.value;
+                        const { encryptedFolderKey, folderId } = event.value;
 
                         const folderKey = await decryptFolderKey(
                             sharedSecretKey!!,
                             encryptedFolderKey
                         );
                         const keyString = await exportKey(folderKey);
+                        if (current.isClosed) return;
 
+                        // Leaving the page closes the session
                         await goto(
                             localizeHref(`/${folderId!!.value}#${keyString}`)
                         );
-                        return true;
+                        return;
                     }
+
+                    case "sessionClosed":
+                        // The sender closed the session without sending the key
+                        current.close();
+                        return showError(m["share.session.closed"]());
                 }
             }
-        } catch (err: any) {
-            if (controller.signal.aborted) return false;
-            showError(err?.message || String(err));
-
-            return false;
+        } catch (e) {
+            if (current.isClosed) return;
+            current.close();
+            showError(
+                e instanceof ConnectError && e.code === Code.InvalidArgument
+                    ? m["share.errors.invalid-code"]()
+                    : describeShareError(e)
+            );
         }
-
-        // The sender closed the session without sending the key
-        if (!controller.signal.aborted) {
-            showError(m["share.session.closed"]());
-        }
-
-        return false;
     }
 
     function clearError() {
-        if (joinState.step === "input") {
-            joinState.errorMessage = undefined;
-        } else if (joinState.step === "error") {
-            joinState = { step: "input" };
-        }
+        if (joinState.step === "error") joinState = { step: "input" };
     }
 </script>
 
-<div class="flex w-full flex-col gap-3" bind:this={root}>
+<div class="flex w-full flex-col gap-3">
     {#if !isOpen}
         <button
             class="text-muted-foreground hover:text-foreground mx-auto min-h-11
                 cursor-pointer underline underline-offset-4"
-            onclick={open}
+            onclick={() => (isOpen = true)}
         >
             {m["home.enter-code"]()}
         </button>
@@ -151,15 +138,19 @@
             </p>
 
             <CodeInput
-                length={6}
+                length={digits}
+                label={m["share.modal.enter-code"]({ len: digits })}
                 onComplete={handleJoin}
-                onFocus={clearError}
+                onInput={clearError}
             />
 
-            {#if s.step === "input" && s.errorMessage}
-                <span class="text-destructive text-sm">{s.errorMessage}</span>
-            {:else if s.step === "error"}
-                <span class="text-destructive text-sm">{s.message}</span>
+            {#if s.step === "error"}
+                <span
+                    class="text-destructive text-center text-sm text-balance"
+                    role="alert"
+                >
+                    {s.message}
+                </span>
             {/if}
         </div>
     {:else if joinState.step === "connecting"}
@@ -169,7 +160,9 @@
         >
             <div class="flex items-center gap-2">
                 <LoaderCircle class="text-primary h-5 w-5 animate-spin" />
-                {m["share.session.connecting"]()}
+                {connection?.isReconnecting
+                    ? m["share.session.reconnecting"]()
+                    : m["share.session.connecting"]()}
             </div>
             <button
                 type="button"
@@ -197,7 +190,9 @@
             </div>
             <div class="text-primary flex items-center gap-2 text-xs">
                 <LoaderCircle class="h-3 w-3 animate-spin" />
-                {m["share.session.waiting-sender"]()}
+                {connection?.isReconnecting
+                    ? m["share.session.reconnecting"]()
+                    : m["share.session.waiting-sender"]()}
             </div>
             <button
                 type="button"

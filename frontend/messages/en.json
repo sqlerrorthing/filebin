@@ -118,12 +118,18 @@
             "action-hint": "Share this code with the recipient. Waiting for them to join"
         },
         "session": {
+            "reconnecting": "Connection lost, reconnecting…",
+            "new-code": "Get a new code",
             "closed": "The session was closed",
             "init": "Initializing secure session",
             "connecting": "Connection to session",
             "waiting-sender": "Waiting for sender to confirm",
             "decrypting": "Decrypting folder key and opening",
             "success": "Folder shared successfully!"
+        },
+        "errors": {
+            "invalid-code": "This code does not work. Check it or ask for a new one",
+            "connection": "Could not reach the server. Check your connection and try again"
         },
         "verification": {
             "match-prompt": "Recipient connected! Verify that these emojis match on both screens.",

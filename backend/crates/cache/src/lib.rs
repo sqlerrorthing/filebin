@@ -184,6 +184,22 @@ mod tests {
             Ok(())
         }
 
+        async fn set_if_absent<K, V>(
+            &self,
+            key: K,
+            value: &V,
+            _ttl: u32,
+        ) -> Result<bool, Self::Error>
+        where
+            K: Into<String> + Send,
+            V: Serialize + Sync,
+        {
+            let value = postcard::to_allocvec(value).unwrap();
+            let mut map = self.0.lock();
+            let key = key.into();
+            Ok(!map.contains_key(&key) && map.insert(key, value).is_none())
+        }
+
         async fn set_ex<K>(&self, key: K, _ttl: Option<u32>) -> Result<bool, Self::Error>
         where
             K: Into<String> + Send,
