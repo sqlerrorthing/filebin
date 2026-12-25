@@ -15,6 +15,7 @@
     } from "@lucide/svelte";
     import { onDestroy } from "svelte";
     import ConfirmButton from "$lib/components/ConfirmButton.svelte";
+    import Menu from "$lib/components/Menu.svelte";
     import ProgressBar from "$lib/components/ProgressBar.svelte";
     import { type DecryptedFileView, saveFile } from "$lib/files/download";
     import { previewFormat } from "$lib/files/preview";
@@ -75,11 +76,14 @@
         }
     }
 
-    async function copyRawLink() {
+    async function copyRawLink(closeMenu: () => void) {
         await navigator.clipboard.writeText(await getRawUrl());
 
         isLinkCopied = true;
-        setTimeout(() => (isLinkCopied = false), 2000);
+        setTimeout(() => {
+            isLinkCopied = false;
+            closeMenu();
+        }, 1000);
     }
 
     async function handleDelete() {
@@ -164,28 +168,42 @@
             {:else}
                 <button
                     class="hover:bg-muted cursor-pointer p-2"
-                    onclick={copyRawLink}
-                    title={isLinkCopied
-                        ? m["common.actions.copied"]()
-                        : m["files.copy-raw-link"]()}
-                >
-                    {#if isLinkCopied}
-                        <Check class="h-4 w-4 text-green-500" />
-                    {:else}
-                        <Link class="h-4 w-4" />
-                    {/if}
-                </button>
-                <button
-                    class="hover:bg-muted cursor-pointer p-2"
                     onclick={() => load((data) => saveFile(fileName, data))}
                     title={m["common.actions.download"]()}
                 >
                     <Download class="h-4 w-4" />
                 </button>
             {/if}
-            {#if onDelete}
-                <ConfirmButton onConfirm={handleDelete} class="p-2" />
-            {/if}
+            <Menu class="p-2">
+                {#snippet children(close)}
+                    <button
+                        class="hover:bg-muted flex cursor-pointer items-center
+                            gap-2 px-3 py-2.5 text-left"
+                        onclick={() => copyRawLink(close)}
+                    >
+                        {#if isLinkCopied}
+                            <Check class="h-4 w-4 text-green-500" />
+                        {:else}
+                            <Link class="h-4 w-4" />
+                        {/if}
+                        <span class="flex flex-col text-sm">
+                            {isLinkCopied
+                                ? m["common.actions.copied"]()
+                                : m["files.copy-raw-link"]()}
+                            <span class="text-muted-foreground text-xs">
+                                {m["files.raw-link-hint"]()}
+                            </span>
+                        </span>
+                    </button>
+                    {#if onDelete}
+                        <ConfirmButton
+                            onConfirm={() => handleDelete().finally(close)}
+                            label={m["common.actions.delete"]()}
+                            class="px-3 py-2.5"
+                        />
+                    {/if}
+                {/snippet}
+            </Menu>
         </div>
     </div>
 

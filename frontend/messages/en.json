@@ -17,6 +17,7 @@
             "preview": "Preview",
             "cancel": "Cancel",
             "retry": "Retry",
+            "more": "More",
             "home": "Home"
         },
         "errors": {
@@ -72,7 +73,8 @@
         "no-preview": "The browser cannot show this file. Download it to open",
         "directory-info": "Files: {count} · {size}",
         "download-all": "Download all (ZIP)",
-        "copy-raw-link": "Copy raw link: it contains the key to the whole folder",
+        "copy-raw-link": "Copy raw link",
+        "raw-link-hint": "Gives access to the whole folder",
         "download-zip": "Download the folder as ZIP"
     },
     "upload": {
