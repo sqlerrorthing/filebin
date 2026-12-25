@@ -40,6 +40,26 @@
         "expires": "Available until {date}",
         "back": "Back to folder “{name}”"
     },
+    "expiration": {
+        "label": "Keep files for",
+        "presets": {
+            "hour": "1 hour",
+            "day": "1 day",
+            "week": "7 days",
+            "month": "30 days",
+            "year": "1 year",
+            "custom": "Custom"
+        },
+        "amount": "How long to keep",
+        "unit": "Unit of time",
+        "units": {
+            "minutes": "minutes",
+            "hours": "hours",
+            "days": "days"
+        },
+        "limit": "From 1 minute to {days} days",
+        "invalid": "Set how long to keep the files: from 1 minute to a year"
+    },
     "files": {
         "drop-zone": "Drop files or folders here",
         "limit-info": "Up to {limit}",

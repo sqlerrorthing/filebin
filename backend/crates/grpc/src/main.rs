@@ -16,6 +16,7 @@ use deadpool_redis::Runtime;
 use download::service::basic::BasicDownloadService;
 use files::service::basic::BasicFilesService;
 use files::storage::s3::S3FilesStorage;
+use folders::service::FoldersService;
 use folders::service::basic::BasicFoldersService;
 use id_generator::service::random::RandomIdGeneratorService;
 use sea_orm::{Database, DatabaseConnection, DbErr};
@@ -23,11 +24,13 @@ use sea_orm_migration::migrator::MigratorTrait;
 use secrecy::ExposeSecret;
 use share::service::ShareEvent;
 use share::service::basic::BasicShareService;
+use std::time::Duration;
+use tokio::time::{MissedTickBehavior, interval};
 use tonic::codegen::http::{HeaderName, Method, header};
 use tonic::transport::Server;
 use tonic_web::GrpcWebLayer;
 use tower_http::cors::CorsLayer;
-use tracing::info;
+use tracing::{error, info};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -41,6 +44,8 @@ use utils::events::{Event, EventBus};
 pub mod config;
 pub mod schema;
 pub mod v1;
+
+const EXPIRED_FOLDERS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 async fn up_db(config: &Db) -> Result<DatabaseConnection, DbErr> {
     info!("Connecting to postgres db");
@@ -115,6 +120,21 @@ fn event_bus<E: Event>(
     }
 }
 
+async fn delete_expired_folders(folders_service: impl FoldersService) {
+    let mut interval = interval(EXPIRED_FOLDERS_CHECK_INTERVAL);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        interval.tick().await;
+
+        match folders_service.delete_expired_folders().await {
+            Ok(0) => {}
+            Ok(count) => info!(count, "deleted expired folders"),
+            Err(e) => error!(error = %e, "failed to delete expired folders"),
+        }
+    }
+}
+
 fn cors() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(&CONFIG.cors)
@@ -173,6 +193,8 @@ async fn main() -> color_eyre::Result<()> {
         RandomIdGeneratorService,
         updates_service,
     ));
+
+    tokio::spawn(delete_expired_folders(folders_service));
 
     let download_service = BasicDownloadService::new(files_service, folders_service);
 

@@ -1,8 +1,10 @@
 use crate::repository::FoldersRepository;
+use chrono::{DateTime, Utc};
 use domain::models::folders;
 use domain::persistence::folders::{ActiveModel, Column, Entity};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, TryIntoModel,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set, TryIntoModel,
 };
 
 impl FoldersRepository for DatabaseConnection {
@@ -18,6 +20,20 @@ impl FoldersRepository for DatabaseConnection {
             .await?;
 
         Ok(folder.map(Into::into))
+    }
+
+    async fn find_expired_folders(
+        &self,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<folders::Model>, Self::Error> {
+        Entity::find()
+            .filter(Column::ExpiredAt.lt(now))
+            .order_by_asc(Column::ExpiredAt)
+            .limit(limit)
+            .all(self)
+            .await
+            .map(|res| res.into_iter().map(Into::into).collect())
     }
 
     async fn new_folder(
