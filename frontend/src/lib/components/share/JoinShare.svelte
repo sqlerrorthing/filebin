@@ -20,7 +20,7 @@
     import SasEmojis from "./SasEmojis.svelte";
     import CodeInput from "$lib/components/share/join-share/CodeInput.svelte";
 
-    const codeLength = 6;
+    const codeLength = 5;
 
     let isOpen = $state(false);
 

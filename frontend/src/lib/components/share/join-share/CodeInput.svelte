@@ -36,7 +36,7 @@
     }
 
     function handleInput(event: Event) {
-        // No maxlength, because it would cut a pasted "K7M 4XP"
+        // No maxlength, because it would cut a pasted "K7 4XP"
         const value = normalize(input.value);
         // Changing the text that a keyboard is composing makes it repeat letters
         if (!(event as InputEvent).isComposing) input.value = value;

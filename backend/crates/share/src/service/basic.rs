@@ -26,13 +26,14 @@ use uuid::Uuid;
 
 const SESSION_TTL: u32 = 3600;
 
-/// Digits and the letters that look the same in Latin and Cyrillic, so a code can
-/// be typed in any keyboard layout. There is no O and B, they look like 0 and 8
+/// Digits and the capital letters that look the same in Latin and Cyrillic, so a code
+/// can be typed in any keyboard layout. There are no letters that are easy to confuse
+/// with digits: O and 0, I or L and 1, B and 8
 const CODE_ALPHABET: &[u8; 20] = b"0123456789ACEHKMPTXY";
 
-/// There are 20^6 = 64 million codes. A stranger who tries 1000 codes per second
-/// takes over a session that waits for 2 minutes with a probability of 0.2%
-const CODE_LENGTH: usize = 6;
+/// There are 20^5 = 3.2 million codes. A stranger who tries 100 codes per second
+/// takes over a session that waits for 2 minutes with a probability of 0.4%
+const CODE_LENGTH: usize = 5;
 
 /// How long the session waits for a participant that has lost the connection
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
