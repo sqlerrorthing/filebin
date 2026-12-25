@@ -6,34 +6,115 @@ import {
     VersionSchema,
 } from "$lib/grpc/gen/folder/v1/encryption_pb";
 import { create } from "@bufbuild/protobuf";
-import { ghash } from "@noble/ciphers/_polyval.js";
-import { ctr } from "@noble/ciphers/aes.js";
 
 const BLOCK_SIZE = 16;
 
+/** The number 1 in GHASH, where the first bit is the lowest power. */
+const GHASH_ONE = 1n << 127n;
+const GHASH_POLYNOMIAL = 0xe1n << 120n;
+
+function multiply(a: bigint, b: bigint): bigint {
+    let product = 0n;
+    for (let bit = 127n; bit >= 0n; bit--) {
+        if ((a >> bit) & 1n) product ^= b;
+        b = b & 1n ? (b >> 1n) ^ GHASH_POLYNOMIAL : b >> 1n;
+    }
+    return product;
+}
+
+function power(base: bigint, exponent: number): bigint {
+    let result = GHASH_ONE;
+    for (; exponent > 0; exponent = Math.floor(exponent / 2)) {
+        if (exponent % 2 === 1) result = multiply(result, base);
+        base = multiply(base, base);
+    }
+    return result;
+}
+
+function toBlock(bytes: Uint8Array): bigint {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, BLOCK_SIZE);
+    return (view.getBigUint64(0) << 64n) | view.getBigUint64(8);
+}
+
+function fromBlock(block: bigint): Uint8Array {
+    const view = new DataView(new ArrayBuffer(BLOCK_SIZE));
+    view.setBigUint64(0, block >> 64n);
+    view.setBigUint64(8, BigInt.asUintN(64, block));
+    return new Uint8Array(view.buffer);
+}
+
+interface GcmKeys {
+    ctr: CryptoKey;
+    gcm: CryptoKey;
+    /** The GHASH key, called H in the specification. */
+    hash: bigint;
+    /** What GCM adds to every hash made by `#hash`. */
+    hashMask: bigint;
+}
+
 /**
  * AES-256-GCM over a stream. WebCrypto can only process a whole file at once,
- * so GCM is assembled here from its CTR, which is fast, and a separate GHASH.
+ * so GCM is assembled here from its CTR and GHASH.
+ *
+ * GHASH in JavaScript is dozens of times slower than AES. So the browser
+ * hashes every chunk itself, as the additional data of an empty message, and
+ * only the hashes of the chunks are joined here.
  */
 class GcmStream {
-    readonly #key: Uint8Array;
-    readonly #ctrKey: Promise<CryptoKey>;
+    readonly #keys: Promise<GcmKeys>;
     readonly #iv: Uint8Array;
-    readonly #hasher;
     #nextBlock = 2;
-    #bytes = 0;
+    #cryptedBytes = 0;
+
+    /** GHASH of all chunks so far, already multiplied by H. */
+    #hashed = 0n;
+    /** H to the power of the number of blocks in a chunk. */
+    #shift = { blocks: 0, factor: GHASH_ONE };
 
     constructor(key: Uint8Array<ArrayBuffer>, iv: Uint8Array) {
-        this.#key = key;
-        this.#ctrKey = crypto.subtle.importKey("raw", key, "AES-CTR", false, [
-            "encrypt",
-        ]);
+        this.#keys = this.#importKeys(key);
         this.#iv = iv;
-        this.#hasher = ghash.create(
-            ctr(key, new Uint8Array(BLOCK_SIZE)).encrypt(
-                new Uint8Array(BLOCK_SIZE)
+    }
+
+    async #importKeys(key: Uint8Array<ArrayBuffer>): Promise<GcmKeys> {
+        const [ctr, gcm] = await Promise.all(
+            ["AES-CTR", "AES-GCM"].map((name) =>
+                crypto.subtle.importKey("raw", key, name, false, ["encrypt"])
             )
         );
+        const [hash, hashMask] = await Promise.all([
+            this.#encryptBlock(ctr, new Uint8Array(BLOCK_SIZE)),
+            this.#nativeTag(gcm, new Uint8Array(0)),
+        ]);
+        return { ctr, gcm, hash, hashMask };
+    }
+
+    async #encryptBlock(
+        key: CryptoKey,
+        block: Uint8Array<ArrayBuffer>
+    ): Promise<bigint> {
+        const encrypted = await crypto.subtle.encrypt(
+            { name: "AES-CTR", counter: block, length: 32 },
+            key,
+            new Uint8Array(BLOCK_SIZE)
+        );
+        return toBlock(new Uint8Array(encrypted));
+    }
+
+    /**
+     * The tag of an empty message with this additional data. The IV repeats,
+     * which is safe only because these tags never leave this class.
+     */
+    async #nativeTag(
+        key: CryptoKey,
+        additionalData: Uint8Array<ArrayBuffer>
+    ): Promise<bigint> {
+        const tag = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: new Uint8Array(12), additionalData },
+            key,
+            new Uint8Array(0)
+        );
+        return toBlock(new Uint8Array(tag));
     }
 
     #counter(block: number): Uint8Array<ArrayBuffer> {
@@ -53,35 +134,40 @@ class GcmStream {
         const counter = this.#counter(this.#nextBlock);
 
         this.#nextBlock += Math.ceil(data.length / BLOCK_SIZE);
-        this.#bytes += data.length;
+        this.#cryptedBytes += data.length;
 
+        const { ctr } = await this.#keys;
         return new Uint8Array(
             await crypto.subtle.encrypt(
                 { name: "AES-CTR", counter, length: 32 },
-                await this.#ctrKey,
+                ctr,
                 data
             )
         );
     }
 
-    authenticate(ciphertext: Uint8Array) {
-        this.#hasher.update(ciphertext);
+    /** Calls must not overlap: every chunk continues the previous hash. */
+    async authenticate(ciphertext: Uint8Array<ArrayBuffer>) {
+        const { gcm, hash, hashMask } = await this.#keys;
+        const tag = await this.#nativeTag(gcm, ciphertext);
+
+        // The browser also hashed the length of the chunk as one more block.
+        const lengthBlock = BigInt(ciphertext.length * 8) << 64n;
+        const chunkHash = tag ^ hashMask ^ multiply(lengthBlock, hash);
+
+        const blocks = Math.ceil(ciphertext.length / BLOCK_SIZE);
+        if (this.#shift.blocks !== blocks) {
+            this.#shift = { blocks, factor: power(hash, blocks) };
+        }
+        this.#hashed = multiply(this.#hashed, this.#shift.factor) ^ chunkHash;
     }
 
-    tag(): Uint8Array {
-        const lengths = new Uint8Array(BLOCK_SIZE);
-        new DataView(lengths.buffer).setBigUint64(
-            8,
-            BigInt(this.#bytes) * 8n,
-            false
-        );
-        this.#hasher.update(lengths);
+    async tag(): Promise<Uint8Array> {
+        const { ctr, hash } = await this.#keys;
+        const lengthBlock = BigInt(this.#cryptedBytes) * 8n;
+        const mask = await this.#encryptBlock(ctr, this.#counter(1));
 
-        const hash = this.#hasher.digest();
-        const mask = ctr(this.#key, this.#counter(1)).encrypt(
-            new Uint8Array(BLOCK_SIZE)
-        );
-        return hash.map((byte, i) => byte ^ mask[i]);
+        return fromBlock(this.#hashed ^ multiply(lengthBlock, hash) ^ mask);
     }
 }
 
@@ -96,14 +182,14 @@ export class ChunkEncryptor {
 
     async encrypt(chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
         const ciphertext = await this.#gcm.crypt(chunk);
-        this.#gcm.authenticate(ciphertext);
+        await this.#gcm.authenticate(ciphertext);
         return ciphertext;
     }
 
-    finish(): EncryptedVault {
+    async finish(): Promise<EncryptedVault> {
         return create(EncryptedVaultSchema, {
             iv: bufferToBase64(this.#iv),
-            tag: bufferToBase64(this.#gcm.tag()),
+            tag: bufferToBase64(await this.#gcm.tag()),
             version: create(VersionSchema, { value: 1 }),
             algo: create(AlgorithmSchema, { value: "aes-256-gcm" }),
         });
@@ -126,13 +212,13 @@ export class ChunkDecryptor {
     async decrypt(
         chunk: Uint8Array<ArrayBuffer>
     ): Promise<Uint8Array<ArrayBuffer>> {
-        this.#gcm.authenticate(chunk);
+        await this.#gcm.authenticate(chunk);
         return await this.#gcm.crypt(chunk);
     }
 
     /** Throws if the file was damaged or altered. */
-    finish() {
-        if (bufferToBase64(this.#gcm.tag()) !== this.#tag) {
+    async finish() {
+        if (bufferToBase64(await this.#gcm.tag()) !== this.#tag) {
             throw new Error("The authentication tag does not match");
         }
     }

@@ -26,6 +26,14 @@ const STREAM_PART_BYTES = 256 * 1024;
 
 const MAX_PARALLEL_UPLOADS = 3;
 
+/**
+ * Small files mostly wait for answers instead of using the network, so more of
+ * them run at once. Only for streams: over HTTP/1.1 the browser allows 6
+ * connections, and uploads would leave none for other requests.
+ */
+const MAX_PARALLEL_SMALL_UPLOADS = 8;
+const SMALL_FILE_BYTES = 1024 * 1024;
+
 /** Pauses before automatic retries. When they run out, the upload fails. */
 const RETRY_DELAYS_MS = [1_000, 3_000, 8_000];
 
@@ -322,18 +330,26 @@ class UploadStore {
         return null;
     }
 
+    /** How many uploads may run at once for this file to be one of them. */
+    #parallelLimit(item: UploadItem): number {
+        return this.#canStream === true && item.file.size <= SMALL_FILE_BYTES
+            ? MAX_PARALLEL_SMALL_UPLOADS
+            : MAX_PARALLEL_UPLOADS;
+    }
+
     #schedule() {
-        const running = this.items.filter(
+        let running = this.items.filter(
             (i) => i.isActive && i.status.case !== "queued"
         ).length;
 
-        this.items
-            .filter((i) => i.status.case === "queued")
-            .slice(0, Math.max(0, MAX_PARALLEL_UPLOADS - running))
-            .forEach((item) => {
-                item.status = { case: "uploading" };
-                this.#run(item).finally(() => this.#schedule());
-            });
+        for (const item of this.items) {
+            if (item.status.case !== "queued") continue;
+            if (running >= this.#parallelLimit(item)) continue;
+
+            running++;
+            item.status = { case: "uploading" };
+            this.#run(item).finally(() => this.#schedule());
+        }
 
         if (this.isActive) {
             this.#startSpeedMeter();
@@ -505,7 +521,7 @@ class UploadStore {
             setSent(file.size);
             item.status = { case: "finishing" };
             item.unconfirmedIv = header.metadata!!.value!!.meta!!.iv;
-            yield { case: "vault" as const, value: encryptor.finish() };
+            yield { case: "vault" as const, value: await encryptor.finish() };
         }
 
         try {
@@ -555,7 +571,7 @@ class UploadStore {
             isLast = confirmedBytes + chunk.length >= file.size;
 
             const chunkData = await encryptor.encrypt(chunk);
-            const vault = isLast ? encryptor.finish() : undefined;
+            const vault = isLast ? await encryptor.finish() : undefined;
 
             chunkLength = chunk.length;
             if (isLast)

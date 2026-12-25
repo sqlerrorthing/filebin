@@ -33,10 +33,6 @@ export default defineConfig({
     ],
     ssr: {
         noExternal: ["@lucide/svelte", "@inlang/paraglide-js-svelte"],
-        external: ["@noble/ciphers", "@noble/hashes"],
-    },
-    optimizeDeps: {
-        exclude: ["@noble/ciphers", "@noble/hashes"],
     },
     build: {
         target: "esnext",
