@@ -74,7 +74,8 @@
         "directory-info": "Файлов: {count} · {size}",
         "download-all": "Скачать всё (ZIP)",
         "copy-raw-link": "Скопировать raw-ссылку",
-        "raw-link-hint": "Даёт доступ ко всей папке",
+        "raw-link-file-hint": "Открывает только этот файл",
+        "raw-link-folder-hint": "Даёт доступ ко всей папке",
         "download-zip": "Скачать папку в ZIP"
     },
     "upload": {

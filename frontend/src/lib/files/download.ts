@@ -15,6 +15,8 @@ export interface DecryptedFileView {
     id: FileId;
     metadata: Metadata;
     size: bigint;
+    /** The key of the file. For old files it is the key of the whole folder. */
+    key: CryptoKey;
 }
 
 /** How much is decrypted at once. Must be a multiple of 16. */
@@ -30,12 +32,11 @@ const CHUNK_BYTES = 1024 * 1024;
 export async function fetchFile(
     file: DecryptedFileView,
     folder: FolderId,
-    key: CryptoKey,
     onProgress: (percent: number) => void,
     signal: AbortSignal
 ): Promise<Blob> {
     const totalSize = Number(file.size);
-    const rawKey = await exportKeyToArray(key);
+    const rawKey = await exportKeyToArray(file.key);
 
     const blobs: Blob[] = [];
     const chunk = new Uint8Array(CHUNK_BYTES);

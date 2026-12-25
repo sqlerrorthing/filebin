@@ -57,10 +57,10 @@ export async function importKeyFromUrlSafe(
 
 export async function encryptBlob(
     key: CryptoKey,
-    array: Uint8Array<ArrayBuffer>
+    array: Uint8Array<ArrayBuffer>,
+    iv = window.crypto.getRandomValues(new Uint8Array(12)),
+    versionValue = 1
 ): Promise<EncryptedBlobs> {
-    const iv = window.crypto.getRandomValues(new Uint8Array(12));
-
     const encryptedName = await window.crypto.subtle.encrypt(
         { name: "AES-GCM", iv },
         key,
@@ -72,7 +72,7 @@ export async function encryptBlob(
     const tag = encryptedBytes.slice(encryptedBytes.length - 16);
 
     const version = create(VersionSchema, {
-        value: 1,
+        value: versionValue,
     });
 
     const algo = create(AlgorithmSchema, {

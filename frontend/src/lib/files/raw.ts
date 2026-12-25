@@ -6,17 +6,16 @@ import type { FolderId } from "$lib/grpc/gen/folder/v1/common_pb";
 
 /**
  * A direct link to the decrypted content of a file. The server decrypts it, so
- * unlike other links this one sends the key of the folder to the server.
+ * unlike other links this one sends the key of the file to the server.
  */
 export async function rawFileUrl(
     file: DecryptedFileView,
-    folder: FolderId,
-    key: CryptoKey
+    folder: FolderId
 ): Promise<string> {
     const backend = env.PUBLIC_BACKEND_URL.replace(/\/+$/, "");
     const path = splitPath(file.metadata.path)
         .map(encodeURIComponent)
         .join("/");
 
-    return `${backend}/raw/${folder.value}/${path}?key=${await exportKey(key)}`;
+    return `${backend}/raw/${folder.value}/${path}?key=${await exportKey(file.key)}`;
 }

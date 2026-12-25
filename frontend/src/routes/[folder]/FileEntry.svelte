@@ -26,12 +26,15 @@
 
     let {
         file,
+        hasOwnKey,
         isShiftHeld,
         onDelete,
         onFetch,
         getRawUrl,
     }: {
         file: DecryptedFileView;
+        /** Otherwise the raw link opens the whole folder. */
+        hasOwnKey: boolean;
         /** Shows all buttons of the row under the pointer instead of the menu. */
         isShiftHeld: boolean;
         onDelete?: () => Promise<void>;
@@ -49,6 +52,11 @@
     let isLinkCopied = $state(false);
     let isHovered = $state(false);
 
+    const rawLinkHint = $derived(
+        hasOwnKey
+            ? m["files.raw-link-file-hint"]()
+            : m["files.raw-link-folder-hint"]()
+    );
     const fileName = $derived(baseName(file.metadata.path));
     const format = $derived(previewFormat(file));
     const FileIcon = $derived(getFileIcon(file.metadata.type));
@@ -198,7 +206,7 @@
                     onclick={() => copyRawLink()}
                     title={isLinkCopied
                         ? m["common.actions.copied"]()
-                        : `${m["files.copy-raw-link"]()}. ${m["files.raw-link-hint"]()}`}
+                        : `${m["files.copy-raw-link"]()}. ${rawLinkHint}`}
                 >
                     {@render linkIcon()}
                 </button>
@@ -219,7 +227,7 @@
                                     ? m["common.actions.copied"]()
                                     : m["files.copy-raw-link"]()}
                                 <span class="text-muted-foreground text-xs">
-                                    {m["files.raw-link-hint"]()}
+                                    {rawLinkHint}
                                 </span>
                             </span>
                         </button>

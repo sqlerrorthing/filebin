@@ -1,4 +1,4 @@
-use crate::crypto::{DecryptError, Decryptor, FolderKey, decrypt_blob};
+use crate::crypto::{DecryptError, Decryptor, FileKey, decrypt_blob};
 use crate::service::{OpenRawFileError, RawFile, RawService};
 use bytes::{Bytes, BytesMut};
 use derive_new::new;
@@ -45,7 +45,7 @@ fn path_segments(path: &str) -> impl Iterator<Item = &str> {
         .filter(|name| !matches!(*name, "" | "." | ".."))
 }
 
-fn decrypt_metadata(key: &FolderKey, file: &models::files::Model) -> Option<Metadata> {
+fn decrypt_metadata(key: &FileKey, file: &models::files::Model) -> Option<Metadata> {
     let metadata = decrypt_blob(key, &file.meta).ok()?;
     serde_json::from_slice(&metadata).ok()
 }
@@ -94,7 +94,7 @@ where
         &self,
         folder_id: models::folders::PublicId,
         path: &str,
-        key: FolderKey,
+        key: FileKey,
     ) -> Result<RawFile<Self::ContentStream>, ServiceError<OpenRawFileError, Self::Error>> {
         let folder = self
             .folders_service
@@ -102,10 +102,6 @@ where
             .await
             .map_err(Error::Folders)?
             .ok_or_business(OpenRawFileError::FolderNotFound)?;
-
-        decrypt_blob(&key, &folder.encrypted_name)
-            .is_ok()
-            .ok_or_business(OpenRawFileError::WrongKey)?;
 
         let (file, metadata) = self
             .files_service

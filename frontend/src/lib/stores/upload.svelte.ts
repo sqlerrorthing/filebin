@@ -1,4 +1,5 @@
-import { encryptBlob, exportKeyToArray } from "$lib/crypt";
+import { exportKeyToArray } from "$lib/crypt";
+import { encryptFileMetadata } from "$lib/crypt/fileKey";
 import { ChunkEncryptor } from "$lib/files/gcm";
 import type { UploadSource } from "$lib/files/sources";
 import { createUploadClient, fileClient } from "$lib/grpc";
@@ -190,7 +191,7 @@ export class UploadItem {
         readonly file: File,
         /** The name of the file, with its directories if it has any. */
         readonly path: string,
-        readonly key: CryptoKey,
+        readonly folderKey: CryptoKey,
         readonly folder: OwnedFolderRef
     ) {}
 
@@ -442,8 +443,8 @@ class UploadStore {
         isStream: boolean,
         signal: AbortSignal
     ): Promise<FileView> {
-        const metadata = await encryptBlob(
-            item.key,
+        const { key, metadata } = await encryptFileMetadata(
+            item.folderKey,
             new TextEncoder().encode(
                 JSON.stringify({ path: item.path, type: item.file.type })
             )
@@ -452,7 +453,7 @@ class UploadStore {
             metadata: create(FileMetadataSchema, { value: metadata }),
             folder: item.folder,
         });
-        const encryptor = new ChunkEncryptor(await exportKeyToArray(item.key));
+        const encryptor = new ChunkEncryptor(await exportKeyToArray(key));
 
         item.sentBytes = 0;
         item.status = { case: "uploading" };

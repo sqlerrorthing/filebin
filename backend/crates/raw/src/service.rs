@@ -1,6 +1,6 @@
 pub mod basic;
 
-use crate::crypto::FolderKey;
+use crate::crypto::FileKey;
 use bytes::Bytes;
 use domain::models::folders;
 use futures_core::Stream;
@@ -20,9 +20,8 @@ pub struct RawFile<S> {
 pub enum OpenRawFileError {
     #[error("folder not found")]
     FolderNotFound,
-    #[error("the key does not fit the folder")]
-    WrongKey,
-    #[error("file not found")]
+    /// Paths are encrypted, so a wrong key can't be told from a missing file
+    #[error("file not found or the key does not fit it")]
     FileNotFound,
 }
 
@@ -40,6 +39,6 @@ pub trait RawService {
         &self,
         folder_id: folders::PublicId,
         path: &str,
-        key: FolderKey,
+        key: FileKey,
     ) -> RawFile<Self::ContentStream>;
 }
