@@ -1,7 +1,7 @@
 use crate::schema::ResultExt;
 use crate::schema::api::folder::v1::folder_update::Update;
 use crate::schema::api::folder::v1::{
-    Algorithm, CodeRotatedEvent, EncryptedBlobs, EncryptedKeyReceivedEvent, EncryptedVault,
+    Algorithm, CodeIssuedEvent, EncryptedBlobs, EncryptedKeyReceivedEvent, EncryptedVault,
     FileDeleted, FileId, FileMetadata, FileView, Folder, FolderId, FolderName, FolderNameChanged,
     FolderToken, NewFile, ReceiverJoinedEvent, SessionConnectedEvent, Version, share_event,
 };
@@ -48,9 +48,8 @@ pub fn share_event_to_proto(event: ShareEvent) -> Option<share_event::Event> {
     use share_event::Event;
 
     Some(match event {
-        ShareEvent::CodeRotated { code, ttl_seconds } => Event::CodeRotated(CodeRotatedEvent {
+        ShareEvent::CodeIssued { code } => Event::CodeIssued(CodeIssuedEvent {
             code: code.into_inner(),
-            ttl_seconds,
         }),
         ShareEvent::ReceiverJoined {
             receiver_public_key,

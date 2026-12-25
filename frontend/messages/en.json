@@ -114,7 +114,7 @@
     "share": {
         "modal": {
             "title": "Folder Share",
-            "enter-code": "Enter a {len}-digit code",
+            "enter-code": "Enter the {len}-character code",
             "action-hint": "Tell this code to the recipient"
         },
         "session": {
@@ -133,6 +133,7 @@
         "verification": {
             "match-prompt": "Recipient connected! Verify that these emojis match on both screens.",
             "verify-sender": "Verify these emojis match with the sender:",
+            "reject-btn": "They differ, change the code",
             "confirm-btn": "Emojis match"
         }
     },

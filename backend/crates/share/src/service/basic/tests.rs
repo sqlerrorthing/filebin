@@ -11,8 +11,6 @@ use storage::SetTtl;
 use tokio::time::{Instant, timeout};
 use utils::events::local::LocalEventBus;
 
-const CODE_TTL: Duration = Duration::from_secs(10);
-
 type Entry = (Vec<u8>, Option<Instant>);
 
 #[derive(Debug, Clone, Default)]
@@ -188,7 +186,6 @@ fn service() -> Service {
     BasicShareService::new(
         MemoryStorage::default(),
         AnyFolder,
-        CODE_TTL,
         LocalEventBus::default(),
     )
 }
@@ -240,7 +237,7 @@ async fn next(events: &mut EventStream<ShareEvent>) -> ShareEvent {
 
 async fn next_code(events: &mut EventStream<ShareEvent>) -> Code {
     match next(events).await {
-        ShareEvent::CodeRotated { code, .. } => code,
+        ShareEvent::CodeIssued { code } => code,
         event => panic!("expected a code, got {event:?}"),
     }
 }
@@ -282,46 +279,59 @@ async fn folder_is_transferred_without_signals() {
     transfers_folder(BasicShareService::new(
         MemoryStorage::default(),
         AnyFolder,
-        CODE_TTL,
         DeafBus,
     ))
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn replaced_code_works_for_a_while() {
-    let service = service();
-    let (id, mut events, code) = share(&service).await;
-    assert_ne!(next_code(&mut events).await, code);
+#[test]
+fn codes_use_the_whole_alphabet() {
+    let mut used = std::collections::BTreeSet::new();
+    for _ in 0..1000 {
+        let code = generate_code().into_inner();
+        assert_eq!(code.len(), CODE_LENGTH);
+        used.extend(code.into_bytes());
+    }
+    assert!(used.iter().eq(CODE_ALPHABET));
+}
 
-    let (joined_id, _events) = service
-        .join_session(code.clone(), receiver(2), None)
+#[tokio::test(start_paused = true)]
+async fn code_works_while_the_sender_waits() {
+    let service = service();
+    let (id, events, code) = share(&service).await;
+    let waiting = spawn(events.for_each(|_| async {}));
+
+    sleep(Duration::from_secs(SESSION_TTL as u64 * 3)).await;
+    let (joined_id, _events) = service.join_session(code, receiver(2), None).await.unwrap();
+    assert_eq!(joined_id, id);
+    waiting.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn code_is_released_when_the_sender_leaves() {
+    let service = service();
+    let (id, _events, code) = share(&service).await;
+    service
+        .leave_session(id, sender().into_inner())
         .await
         .unwrap();
-    assert_eq!(joined_id, id);
-
-    let (_, _events, code) = share(&service).await;
-    sleep(CODE_TTL + OLD_CODE_TTL + Duration::from_secs(1)).await;
     assert!(service.join_session(code, receiver(2), None).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
 async fn only_one_receiver_joins() {
     let service = service();
-    let (_, mut events, old_code) = share(&service).await;
-    let code = next_code(&mut events).await;
+    let (_, _sender_events, code) = share(&service).await;
 
     let (_, _events) = service
         .join_session(code.clone(), receiver(2), None)
         .await
         .unwrap();
-    for code in [&code, &old_code] {
-        let result = service.join_session(code.clone(), receiver(3), None).await;
-        assert!(matches!(
-            result.err(),
-            Some(ServiceError::Business(JoinSessionError::InvalidCode))
-        ));
-    }
+    let result = service.join_session(code.clone(), receiver(3), None).await;
+    assert!(matches!(
+        result.err(),
+        Some(ServiceError::Business(JoinSessionError::InvalidCode))
+    ));
 
     // The response was lost and the same receiver tries again
     assert!(service.join_session(code, receiver(2), None).await.is_ok());

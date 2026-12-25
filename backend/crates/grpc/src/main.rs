@@ -220,7 +220,6 @@ async fn main() -> color_eyre::Result<()> {
     let share_service = BasicShareService::new(
         redis,
         folders_service,
-        CONFIG.share.code_ttl,
         event_bus::<SessionSignal>(rabbitmq.as_ref(), "share"),
     );
 

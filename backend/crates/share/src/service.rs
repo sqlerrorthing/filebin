@@ -13,9 +13,8 @@ use uuid::Uuid;
 /// The same event can come again after the participant reconnects
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareEvent {
-    CodeRotated {
+    CodeIssued {
         code: Code,
-        ttl_seconds: i32,
     },
     ReceiverJoined {
         receiver_public_key: ReceiverPublicKey,

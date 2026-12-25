@@ -26,9 +26,13 @@ use uuid::Uuid;
 
 const SESSION_TTL: u32 = 3600;
 
-/// How long a code still works after a new one has replaced it on the screen.
-/// The receiver needs time to get the code and to type it
-const OLD_CODE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Digits and the letters that look the same in Latin and Cyrillic, so a code can
+/// be typed in any keyboard layout. There is no O and B, they look like 0 and 8
+const CODE_ALPHABET: &[u8; 20] = b"0123456789ACEHKMPTXY";
+
+/// There are 20^6 = 64 million codes. A stranger who tries 1000 codes per second
+/// takes over a session that waits for 2 minutes with a probability of 0.2%
+const CODE_LENGTH: usize = 6;
 
 /// How long the session waits for a participant that has lost the connection
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -37,11 +41,15 @@ const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const SYNC_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The part of the session that never changes. The rest has its own keys, so
-/// that concurrent writes do not overwrite each other
+/// that concurrent writes do not overwrite each other.
+///
+/// The code does not change either: a new one is as easy to guess as the old one,
+/// and it only gets in the way of the receiver who is typing
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Session {
     folder_id: models::folders::PublicId,
     sender_public_key: SenderPublicKey,
+    code: Code,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,22 +83,19 @@ where
 pub struct BasicShareService<S, FS, B> {
     storage: S,
     folders_service: FS,
-    code_ttl: Duration,
     bus: B,
 }
 
 fn generate_code() -> Code {
-    let code: u32 = rand::rng().random_range(100000..=999999);
-    code.to_string().into()
+    let mut rng = rand::rng();
+    (0..CODE_LENGTH)
+        .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
+        .collect::<String>()
+        .into()
 }
 
 fn session_key(session_id: SessionId) -> String {
     format!("share:session:{session_id}")
-}
-
-/// The code that the sender sees now
-fn current_code_key(session_id: SessionId) -> String {
-    format!("share:current-code:{session_id}")
 }
 
 fn receiver_key(session_id: SessionId) -> String {
@@ -138,64 +143,30 @@ where
         self.load(receiver_key(session_id)).await
     }
 
-    /// Gives the session a code that no other session uses
-    async fn issue_code(&self, session_id: SessionId) -> Result<Code, Error<S, FS>> {
-        let ttl = (self.code_ttl + OLD_CODE_TTL).as_secs() as u32;
-
+    /// Reserves a code that no other session uses
+    async fn reserve_code(&self, session_id: SessionId) -> Result<Code, Error<S, FS>> {
         loop {
             let code = generate_code();
             if self
                 .storage
-                .set_if_absent(code_key(&code), &session_id, ttl)
+                .set_if_absent(code_key(&code), &session_id, SESSION_TTL)
                 .await
                 .map_err(Error::Storage)?
             {
-                self.save(current_code_key(session_id), &code).await?;
                 return Ok(code);
             }
         }
     }
 
-    /// Replaces the session code, returning the new one.
-    /// Returns None if the session no longer needs a code or somebody else has replaced it
-    async fn rotate_code(
-        &self,
-        session_id: SessionId,
-        old_code: &Code,
-    ) -> Result<Option<Code>, Error<S, FS>> {
-        let is_open = self
-            .storage
-            .set_ex(session_key(session_id), Some(SESSION_TTL))
-            .await
-            .map_err(Error::Storage)?;
-
-        if !is_open
-            || self.get_receiver(session_id).await?.is_some()
-            || self.load(current_code_key(session_id)).await?.as_ref() != Some(old_code)
-        {
-            return Ok(None);
+    /// Keeps the session open while its sender is waiting for a receiver
+    async fn prolong(&self, session_id: SessionId, code: &Code) -> Result<(), Error<S, FS>> {
+        for key in [session_key(session_id), code_key(code)] {
+            self.storage
+                .set_ex(key, Some(SESSION_TTL))
+                .await
+                .map_err(Error::Storage)?;
         }
-
-        let code = self.issue_code(session_id).await?;
-        self.bus.publish(session_id, SessionSignal::Changed);
-
-        Ok(Some(code))
-    }
-
-    fn spawn_code_rotation(&self, session_id: SessionId, mut code: Code) {
-        let this = self.clone();
-        spawn(async move {
-            loop {
-                sleep(this.code_ttl).await;
-
-                match this.rotate_code(session_id, &code).await {
-                    Ok(Some(new_code)) => code = new_code,
-                    Ok(None) => break,
-                    // The current code works for some time more, so try again later
-                    Err(e) => error!(error = %e, "failed to rotate a share code"),
-                }
-            }
-        });
+        Ok(())
     }
 
     /// Everything that the participant should know about the session by now
@@ -215,11 +186,9 @@ where
                     events.push(ShareEvent::ReceiverJoined {
                         receiver_public_key,
                     });
-                } else if let Some(code) = self.load(current_code_key(session_id)).await? {
-                    events.push(ShareEvent::CodeRotated {
-                        code,
-                        ttl_seconds: self.code_ttl.as_secs() as i32,
-                    });
+                } else {
+                    self.prolong(session_id, &session.code).await?;
+                    events.push(ShareEvent::CodeIssued { code: session.code });
                 }
             }
             Role::Receiver => {
@@ -337,11 +306,14 @@ where
             return Ok(());
         }
 
-        // Unused codes expire by themselves
+        let Some(session) = self.get_session(session_id).await? else {
+            return Ok(());
+        };
+
         self.storage
             .bulk_delete([
                 session_key(session_id),
-                current_code_key(session_id),
+                code_key(&session.code),
                 receiver_key(session_id),
                 folder_key_key(session_id),
             ])
@@ -383,22 +355,18 @@ where
                 .ok_or_business(InitiateSessionError::FolderNotFound)?;
 
             let session_id = Uuid::now_v7().into();
+            let code = self.reserve_code(session_id).await?;
             self.save(
                 session_key(session_id),
                 &Session {
                     folder_id: folder.public_id,
                     sender_public_key: public_key,
+                    code,
                 },
             )
             .await?;
             session_id
         };
-
-        // The instance that rotated the code could have been restarted, so take the rotation over
-        if self.get_receiver(session_id).await?.is_none() {
-            let code = self.issue_code(session_id).await?;
-            self.spawn_code_rotation(session_id, code);
-        }
 
         Ok((session_id, self.connect(session_id, Role::Sender).await?))
     }

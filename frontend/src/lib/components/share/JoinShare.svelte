@@ -20,7 +20,7 @@
     import SasEmojis from "./SasEmojis.svelte";
     import CodeInput from "$lib/components/share/join-share/CodeInput.svelte";
 
-    const digits = 6;
+    const codeLength = 6;
 
     let isOpen = $state(false);
 
@@ -135,12 +135,12 @@
 
         <div class="flex flex-col items-center justify-center gap-2">
             <p class="text-sm font-medium">
-                {m["share.modal.enter-code"]({ len: digits })}
+                {m["share.modal.enter-code"]({ len: codeLength })}
             </p>
 
             <CodeInput
-                length={digits}
-                label={m["share.modal.enter-code"]({ len: digits })}
+                length={codeLength}
+                label={m["share.modal.enter-code"]({ len: codeLength })}
                 onComplete={handleJoin}
                 onInput={clearError}
             />

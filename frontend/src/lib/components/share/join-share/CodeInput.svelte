@@ -20,13 +20,29 @@
 
     onMount(() => input.focus());
 
-    function handleInput() {
-        // No maxlength, because it would cut a pasted "123 456"
-        const digits = input.value.replace(/\D/g, "").slice(0, length);
-        input.value = digits;
-        if (digits === code) return;
+    /** Characters that are not used in codes, but look like the ones that are. */
+    const LOOKALIKES: Record<string, string> = {
+        ...{ O: "0", I: "1", L: "1", B: "8" },
+        ...{ А: "A", В: "8", Е: "E", З: "3", К: "K", М: "M", Н: "H" },
+        ...{ О: "0", Р: "P", С: "C", Т: "T", У: "Y", Х: "X" },
+    };
 
-        code = digits;
+    /** Codes use only digits and letters that exist in both keyboard layouts. */
+    function normalize(text: string): string {
+        return Array.from(text.toUpperCase(), (c) => LOOKALIKES[c] ?? c)
+            .filter((c) => /[0-9ACEHKMPTXY]/.test(c))
+            .join("")
+            .slice(0, length);
+    }
+
+    function handleInput(event: Event) {
+        // No maxlength, because it would cut a pasted "K7M 4XP"
+        const value = normalize(input.value);
+        // Changing the text that a keyboard is composing makes it repeat letters
+        if (!(event as InputEvent).isComposing) input.value = value;
+        if (value === code) return;
+
+        code = value;
         onInput();
         if (code.length === length) onComplete(code);
     }
@@ -36,8 +52,8 @@
     }
 </script>
 
-<!-- One field instead of a field per digit: Android keyboards insert a copied
-     code as typed text, and it must not be cut to its first digit -->
+<!-- One field instead of a field per character: Android keyboards insert a copied
+     code as typed text, and it must not be cut to its first character -->
 <div
     class="relative mx-auto flex w-full max-w-sm justify-center gap-1.5
         sm:gap-2"
@@ -61,8 +77,10 @@
     <input
         bind:this={input}
         type="text"
-        inputmode="numeric"
-        autocomplete="one-time-code"
+        autocomplete="off"
+        autocapitalize="characters"
+        autocorrect="off"
+        spellcheck="false"
         aria-label={label}
         class="absolute inset-0 h-full w-full cursor-text text-base opacity-0"
         oninput={handleInput}

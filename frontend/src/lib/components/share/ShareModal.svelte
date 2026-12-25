@@ -28,7 +28,7 @@
 
     type ShareState =
         | { step: "loading" }
-        | { step: "waiting"; code: string; ttl: number }
+        | { step: "waiting"; code: string }
         | {
               step: "sas";
               emojis: string[];
@@ -40,32 +40,9 @@
     let shareState = $state<ShareState>({ step: "loading" });
     let copied = $state(false);
 
-    let secondsLeft = $state(0);
-
     // The receiver leaves the session right after it gets the key, so the session
     // can be closed before the response to `sendKey` arrives
     let isSendingKey = false;
-
-    $effect(() => {
-        if (shareState.step !== "waiting") return;
-
-        secondsLeft = shareState.ttl;
-
-        const interval = setInterval(() => {
-            secondsLeft = Math.max(0, secondsLeft - 1);
-            if (secondsLeft === 0) {
-                clearInterval(interval);
-            }
-        }, 1000);
-
-        return () => clearInterval(interval);
-    });
-
-    let formattedTime = $derived(() => {
-        const minutes = Math.floor(secondsLeft / 60);
-        const seconds = secondsLeft % 60;
-        return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-    });
 
     let connection = $state<ShareConnection | null>(null);
     let isDestroyed = false;
@@ -108,11 +85,10 @@
 
             for await (const event of events) {
                 switch (event.case) {
-                    case "codeRotated":
+                    case "codeIssued":
                         shareState = {
                             step: "waiting",
                             code: event.value.code,
-                            ttl: event.value.ttlSeconds,
                         };
                         break;
 
@@ -248,16 +224,16 @@
                 </p>
                 <div class="flex flex-col items-center gap-1">
                     <span
-                        class="text-5xl font-bold tracking-widest tabular-nums"
+                        class="text-5xl font-bold tracking-widest"
                         data-testid="share-code"
                     >
                         {code}
                     </span>
-                    <span class="text-muted-foreground text-sm tabular-nums">
-                        {connection?.isReconnecting
-                            ? m["share.session.reconnecting"]()
-                            : formattedTime()}
-                    </span>
+                    {#if connection?.isReconnecting}
+                        <span class="text-muted-foreground text-sm">
+                            {m["share.session.reconnecting"]()}
+                        </span>
+                    {/if}
                 </div>
                 {@render action(
                     copied
@@ -274,6 +250,14 @@
                     m["share.verification.confirm-btn"](),
                     confirmAndSendKey
                 )}
+                <!-- A stranger has guessed the code: start again with another one -->
+                <button
+                    class="hover:text-muted-foreground -my-3 min-h-11
+                        cursor-pointer"
+                    onclick={startSharing}
+                >
+                    {m["share.verification.reject-btn"]()}
+                </button>
             {:else if shareState.step === "success"}
                 <p class="text-xl font-semibold">
                     {m["share.session.success"]()}
