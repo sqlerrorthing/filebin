@@ -17,6 +17,7 @@
     import { localizeHref } from "$lib/paraglide/runtime";
     import { onDestroy } from "svelte";
     import * as m from "$lib/paraglide/messages";
+    import SasEmojis from "./SasEmojis.svelte";
     import CodeInput from "$lib/components/share/join-share/CodeInput.svelte";
 
     const digits = 6;
@@ -154,62 +155,42 @@
             {/if}
         </div>
     {:else if joinState.step === "connecting"}
-        <div
-            class="text-muted-foreground flex flex-col items-center
-                justify-center gap-3 py-4"
-        >
-            <div class="flex items-center gap-2">
-                <LoaderCircle class="text-primary h-5 w-5 animate-spin" />
+        <div class="flex flex-col items-center gap-2">
+            <p class="text-muted-foreground flex items-center gap-2">
+                <LoaderCircle class="h-5 w-5 animate-spin" />
                 {connection?.isReconnecting
                     ? m["share.session.reconnecting"]()
                     : m["share.session.connecting"]()}
-            </div>
+            </p>
             <button
-                type="button"
-                class="bg-muted hover:bg-muted/80 text-foreground cursor-pointer
-                    px-3 py-1 text-xs"
+                class="hover:text-muted-foreground min-h-11 cursor-pointer"
                 onclick={cancelSession}
             >
                 {m["common.actions.close"]()}
             </button>
         </div>
     {:else if joinState.step === "sas"}
-        {@const s = joinState}
-        <div class="flex flex-col items-center justify-center gap-3 py-2">
-            <div class="text-muted-foreground text-center text-xs">
+        <div class="flex flex-col items-center gap-4">
+            <p class="text-balance">
                 {m["share.verification.verify-sender"]()}
-            </div>
-            <div
-                class="bg-muted flex max-w-full flex-wrap items-center
-                    justify-center gap-2 p-4 sm:gap-4"
-            >
-                {#each s.emojis as emoji}
-                    <span class="text-2xl select-none sm:text-4xl">{emoji}</span
-                    >
-                {/each}
-            </div>
-            <div class="text-primary flex items-center gap-2 text-xs">
-                <LoaderCircle class="h-3 w-3 animate-spin" />
+            </p>
+            <SasEmojis emojis={joinState.emojis} />
+            <p class="text-muted-foreground text-sm">
                 {connection?.isReconnecting
                     ? m["share.session.reconnecting"]()
                     : m["share.session.waiting-sender"]()}
-            </div>
+            </p>
             <button
-                type="button"
-                class="bg-muted hover:bg-muted/80 text-foreground mt-2
-                    cursor-pointer px-3 py-1 text-xs"
+                class="hover:text-muted-foreground min-h-11 cursor-pointer"
                 onclick={cancelSession}
             >
                 {m["common.actions.close"]()}
             </button>
         </div>
     {:else if joinState.step === "decrypting"}
-        <div
-            class="text-muted-foreground flex items-center justify-center gap-2
-                py-4"
-        >
-            <LoaderCircle class="text-primary h-5 w-5 animate-spin" />
+        <p class="text-muted-foreground flex items-center justify-center gap-2">
+            <LoaderCircle class="h-5 w-5 animate-spin" />
             {m["share.session.decrypting"]()}
-        </div>
+        </p>
     {/if}
 </div>

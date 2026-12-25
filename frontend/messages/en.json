@@ -115,13 +115,12 @@
         "modal": {
             "title": "Folder Share",
             "enter-code": "Enter a {len}-digit code",
-            "action-hint": "Share this code with the recipient. Waiting for them to join"
+            "action-hint": "Tell this code to the recipient"
         },
         "session": {
             "reconnecting": "Connection lost, reconnecting…",
             "new-code": "Get a new code",
             "closed": "The session was closed",
-            "init": "Initializing secure session",
             "connecting": "Connection to session",
             "waiting-sender": "Waiting for sender to confirm",
             "decrypting": "Decrypting folder key and opening",
@@ -134,8 +133,7 @@
         "verification": {
             "match-prompt": "Recipient connected! Verify that these emojis match on both screens.",
             "verify-sender": "Verify these emojis match with the sender:",
-            "instruction": "If the emojis match, click confirm to securely transmit the folder key.",
-            "confirm-btn": "Emojis Match, Confirm Share"
+            "confirm-btn": "Emojis match"
         }
     },
     "footer": {
