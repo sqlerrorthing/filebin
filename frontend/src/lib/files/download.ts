@@ -82,7 +82,7 @@ export async function fetchFile(
 
     await flush();
     try {
-        decryptor.finish();
+        await decryptor.finish();
     } catch (error) {
         console.error("Failed to decrypt file:", error);
         throw new Error(m["crypto.errors.decrypt"]());
