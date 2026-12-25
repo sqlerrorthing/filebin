@@ -21,7 +21,7 @@ struct RawParams {
     key: String,
 }
 
-/// Serves decrypted files at `/raw/<folder id>/<path>?key=<folder key>`
+/// Serves decrypted files at `/raw/<folder id>/<path>?key=<file key>`
 pub fn router<RS>(raw_service: RS) -> Router
 where
     RS: RawService + Clone + Send + Sync + 'static,
@@ -94,15 +94,7 @@ async fn open(
         .await
         .split_business()
         .map_err(internal_error)?
-        .map_err(|e| {
-            let status = match e {
-                OpenRawFileError::FolderNotFound | OpenRawFileError::FileNotFound => {
-                    StatusCode::NOT_FOUND
-                }
-                OpenRawFileError::WrongKey => StatusCode::FORBIDDEN,
-            };
-            (status, e.to_string())
-        })?;
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
 
     let mut content = Box::pin(content.map_err(internal));
     let start = content

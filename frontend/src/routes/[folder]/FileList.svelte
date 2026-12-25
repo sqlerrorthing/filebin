@@ -21,6 +21,7 @@
     import FileTree from "./FileTree.svelte";
     import FileEntry from "./FileEntry.svelte";
     import { decryptBlobAsString } from "$lib/crypt";
+    import { getFileKey } from "$lib/crypt/fileKey";
     import { type DecryptedFileView, fetchFile } from "$lib/files/download";
     import { rawFileUrl } from "$lib/files/raw";
     import { buildTree } from "$lib/files/tree";
@@ -108,10 +109,11 @@
         }
 
         const fileId = file.id;
+        const fileKey = await getFileKey(key, file.metadata.value.meta);
         let metadata;
         try {
             metadata = JSON.parse(
-                await decryptBlobAsString(key, file.metadata.value)
+                await decryptBlobAsString(fileKey, file.metadata.value)
             );
         } catch (e) {
             console.error("Failed to decrypt file metadata:", e);
@@ -119,7 +121,12 @@
         }
 
         if (!deletedIds.has(fileId.value)) {
-            files.set(fileId.value, { id: fileId, metadata, size: file.size });
+            files.set(fileId.value, {
+                id: fileId,
+                metadata,
+                size: file.size,
+                key: fileKey,
+            });
         }
     }
 
@@ -176,7 +183,6 @@
                     m["folders.default-name"]()}
                 files={fileTree.allFiles}
                 folderId={id}
-                {key}
             />
             <FileTree directory={fileTree} getKey={(file) => file.id.value}>
                 {#snippet entry(file)}
@@ -184,8 +190,9 @@
                         {file}
                         {isShiftHeld}
                         onFetch={(onProgress, signal) =>
-                            fetchFile(file, id, key, onProgress, signal)}
-                        getRawUrl={() => rawFileUrl(file, id, key)}
+                            fetchFile(file, id, onProgress, signal)}
+                        getRawUrl={() => rawFileUrl(file, id)}
+                        hasOwnKey={file.key !== key}
                         onDelete={ownedRef
                             ? () => deleteFile(ownedRef, file.id)
                             : undefined}
@@ -195,7 +202,6 @@
                     <DirectoryActions
                         {directory}
                         folderId={id}
-                        {key}
                         onDelete={ownedRef
                             ? (file) => deleteFile(ownedRef, file.id)
                             : undefined}

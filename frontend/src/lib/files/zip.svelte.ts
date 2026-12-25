@@ -56,8 +56,7 @@ export class ZipDownload {
         name: string,
         directory: string,
         files: DecryptedFileView[],
-        folder: FolderId,
-        key: CryptoKey
+        folder: FolderId
     ) {
         if (this.#controller) return;
 
@@ -68,7 +67,7 @@ export class ZipDownload {
         this.error = null;
 
         try {
-            const blobs = await this.#fetchAll(files, folder, key, signal);
+            const blobs = await this.#fetchAll(files, folder, signal);
 
             // The directory itself stays in the archive, its parents do not.
             const parents = Math.max(0, splitPath(directory).length - 1);
@@ -106,7 +105,6 @@ export class ZipDownload {
     async #fetchAll(
         files: DecryptedFileView[],
         folder: FolderId,
-        key: CryptoKey,
         signal: AbortSignal
     ): Promise<Blob[]> {
         const total = files.reduce((sum, file) => sum + Number(file.size), 0);
@@ -125,7 +123,6 @@ export class ZipDownload {
                 blobs[index] = await fetchFile(
                     file,
                     folder,
-                    key,
                     (percent) => {
                         received[index] = (size * percent) / 100;
                         const sum = received.reduce((a, b) => a + b, 0);

@@ -19,17 +19,18 @@ const KEY_ENCODING: GeneralPurpose = GeneralPurpose::new(
     GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
-/// The key that everything in a folder is encrypted with.
+/// The key that a file and its metadata are encrypted with. The client derives it from
+/// the key of the folder, but for files of version 1 it is the key of the folder itself.
 ///
 /// It must not get into logs, so it implements neither `Debug` nor `Display`
 #[derive(Clone)]
-pub struct FolderKey([u8; 32]);
+pub struct FileKey([u8; 32]);
 
 #[derive(Debug, Error)]
 #[error("the key must be 32 bytes in url-safe base64")]
 pub struct InvalidKey;
 
-impl FromStr for FolderKey {
+impl FromStr for FileKey {
     type Err = InvalidKey;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -66,7 +67,7 @@ pub struct Decryptor {
 }
 
 impl Decryptor {
-    pub fn new(key: &FolderKey, vault: &encrypted_vault::Model) -> Result<Self, DecryptError> {
+    pub fn new(key: &FileKey, vault: &encrypted_vault::Model) -> Result<Self, DecryptError> {
         if vault.algo != EncryptionAlgo::Aes256Gcm {
             return Err(DecryptError::UnsupportedAlgo(vault.algo.clone()));
         }
@@ -153,10 +154,7 @@ fn decode_vault_part<const N: usize>(value: &str) -> Result<[u8; N], DecryptErro
         .ok_or(DecryptError::InvalidVault)
 }
 
-pub fn decrypt_blob(
-    key: &FolderKey,
-    blob: &encrypted_blobs::Model,
-) -> Result<Vec<u8>, DecryptError> {
+pub fn decrypt_blob(key: &FileKey, blob: &encrypted_blobs::Model) -> Result<Vec<u8>, DecryptError> {
     let mut decryptor = Decryptor::new(key, &blob.meta)?;
     let mut data = blob.data.to_vec();
 
@@ -219,11 +217,11 @@ mod tests {
 
     #[test]
     fn key_must_be_32_bytes_of_url_safe_base64() {
-        assert!(KEY.parse::<FolderKey>().is_ok());
-        assert!(format!("{KEY}=").parse::<FolderKey>().is_ok());
+        assert!(KEY.parse::<FileKey>().is_ok());
+        assert!(format!("{KEY}=").parse::<FileKey>().is_ok());
 
         for key in ["", "key", &KEY[1..], &"+".repeat(43)] {
-            assert!(key.parse::<FolderKey>().is_err());
+            assert!(key.parse::<FileKey>().is_err());
         }
     }
 }

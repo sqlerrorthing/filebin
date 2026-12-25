@@ -11,12 +11,10 @@
         name,
         files,
         folderId,
-        key,
     }: {
         name: string;
         files: DecryptedFileView[];
         folderId: FolderId;
-        key: CryptoKey;
     } = $props();
 
     const zip = new ZipDownload();
@@ -41,7 +39,7 @@
         <button
             class="hover:bg-muted flex cursor-pointer items-center
                 justify-center gap-2 border px-3 py-2 text-sm"
-            onclick={() => zip.start(name, "", files, folderId, key)}
+            onclick={() => zip.start(name, "", files, folderId)}
         >
             <FolderDown class="h-4 w-4" />
             {m["files.download-all"]()}

@@ -74,7 +74,8 @@
         "directory-info": "Files: {count} · {size}",
         "download-all": "Download all (ZIP)",
         "copy-raw-link": "Copy raw link",
-        "raw-link-hint": "Gives access to the whole folder",
+        "raw-link-file-hint": "Opens only this file",
+        "raw-link-folder-hint": "Gives access to the whole folder",
         "download-zip": "Download the folder as ZIP"
     },
     "upload": {

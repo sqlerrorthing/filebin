@@ -13,12 +13,10 @@
     let {
         directory,
         folderId,
-        key,
         onDelete,
     }: {
         directory: TreeDirectory<DecryptedFileView>;
         folderId: FolderId;
-        key: CryptoKey;
         onDelete?: (file: DecryptedFileView) => Promise<void>;
     } = $props();
 
@@ -66,7 +64,7 @@
         <button
             class="hover:bg-muted cursor-pointer p-2"
             onclick={() =>
-                zip.start(directory.name, directory.path, files, folderId, key)}
+                zip.start(directory.name, directory.path, files, folderId)}
             title={m["files.download-zip"]()}
         >
             <FolderDown class="h-4 w-4" />
