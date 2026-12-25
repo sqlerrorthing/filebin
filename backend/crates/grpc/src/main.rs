@@ -7,6 +7,7 @@ use crate::schema::api::folder::v1::share_service_server::ShareServiceServer;
 use crate::v1::files::BasicGrpcFilesService;
 use crate::v1::folder::BasicGrpcFolderService;
 use crate::v1::share::BasicGrpcShareService;
+use ::raw::service::basic::BasicRawService;
 use amqprs::connection::Connection;
 use auth::service::jwt::JwtTokenService;
 use aws_config::{BehaviorVersion, Region};
@@ -27,6 +28,7 @@ use share::service::basic::BasicShareService;
 use std::time::Duration;
 use tokio::time::{MissedTickBehavior, interval};
 use tonic::codegen::http::{HeaderName, Method, header};
+use tonic::service::Routes;
 use tonic::transport::Server;
 use tonic_web::GrpcWebLayer;
 use tower_http::cors::CorsLayer;
@@ -42,6 +44,7 @@ use utils::events::rabbitmq::RabbitMQEventBus;
 use utils::events::{Event, EventBus};
 
 pub mod config;
+pub mod raw;
 pub mod schema;
 pub mod v1;
 
@@ -198,6 +201,8 @@ async fn main() -> color_eyre::Result<()> {
 
     let download_service = BasicDownloadService::new(files_service, folders_service);
 
+    let raw_service = BasicRawService::new(files_service, folders_service);
+
     let upload_service = BasicUploadService::new(
         files_service,
         folders_service,
@@ -219,29 +224,36 @@ async fn main() -> color_eyre::Result<()> {
         event_bus::<ShareEvent>(rabbitmq.as_ref(), "share"),
     );
 
+    let grpc_routes = Routes::new(FolderServiceServer::new(BasicGrpcFolderService::new(
+        folders_service,
+        token_service,
+        updates_service,
+    )))
+    .add_service(
+        FilesServiceServer::new(BasicGrpcFilesService::new(
+            files_service,
+            folders_service,
+            download_service,
+            upload_service,
+            token_service,
+        ))
+        .max_decoding_message_size(16 * 1024 * 1024)
+        .max_encoding_message_size(16 * 1024 * 1024),
+    )
+    .add_service(ShareServiceServer::new(BasicGrpcShareService::new(
+        share_service,
+    )));
+
+    // The gRPC-Web layer rejects ordinary HTTP/1.1 requests, so it must not wrap raw files
+    let routes = grpc_routes
+        .into_axum_router()
+        .layer(GrpcWebLayer::new())
+        .merge(raw::router(raw_service));
+
     Server::builder()
         .accept_http1(true)
         .layer(cors())
-        .layer(GrpcWebLayer::new())
-        .add_service(FolderServiceServer::new(BasicGrpcFolderService::new(
-            folders_service,
-            token_service,
-            updates_service,
-        )))
-        .add_service(
-            FilesServiceServer::new(BasicGrpcFilesService::new(
-                files_service,
-                folders_service,
-                download_service,
-                upload_service,
-                token_service,
-            ))
-            .max_decoding_message_size(16 * 1024 * 1024)
-            .max_encoding_message_size(16 * 1024 * 1024),
-        )
-        .add_service(ShareServiceServer::new(BasicGrpcShareService::new(
-            share_service,
-        )))
+        .add_routes(Routes::from(routes))
         .serve("0.0.0.0:50051".parse()?)
         .await?;
 

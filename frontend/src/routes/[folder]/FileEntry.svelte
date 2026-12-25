@@ -1,5 +1,6 @@
 <script lang="ts">
     import {
+        Check,
         File,
         Download,
         FileImage,
@@ -9,6 +10,7 @@
         FileArchive,
         FileCode,
         FileSpreadsheet,
+        Link,
         X,
     } from "@lucide/svelte";
     import { onDestroy } from "svelte";
@@ -25,6 +27,7 @@
         file,
         onDelete,
         onFetch,
+        getRawUrl,
     }: {
         file: DecryptedFileView;
         onDelete?: () => Promise<void>;
@@ -32,12 +35,14 @@
             onProgress: (percent: number) => void,
             signal: AbortSignal
         ) => Promise<Blob>;
+        getRawUrl: () => Promise<string>;
     } = $props();
 
     let progress = $state(0);
     let error = $state<string | null>(null);
     let fetching = $state.raw<AbortController | null>(null);
     let preview = $state.raw<Blob | null>(null);
+    let isLinkCopied = $state(false);
 
     const fileName = $derived(baseName(file.metadata.path));
     const format = $derived(previewFormat(file));
@@ -68,6 +73,13 @@
         } finally {
             fetching = null;
         }
+    }
+
+    async function copyRawLink() {
+        await navigator.clipboard.writeText(await getRawUrl());
+
+        isLinkCopied = true;
+        setTimeout(() => (isLinkCopied = false), 2000);
     }
 
     async function handleDelete() {
@@ -150,6 +162,19 @@
                     <X class="h-4 w-4" />
                 </button>
             {:else}
+                <button
+                    class="hover:bg-muted cursor-pointer p-2"
+                    onclick={copyRawLink}
+                    title={isLinkCopied
+                        ? m["common.actions.copied"]()
+                        : m["files.copy-raw-link"]()}
+                >
+                    {#if isLinkCopied}
+                        <Check class="h-4 w-4 text-green-500" />
+                    {:else}
+                        <Link class="h-4 w-4" />
+                    {/if}
+                </button>
                 <button
                     class="hover:bg-muted cursor-pointer p-2"
                     onclick={() => load((data) => saveFile(fileName, data))}

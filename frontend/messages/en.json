@@ -72,6 +72,7 @@
         "no-preview": "The browser cannot show this file. Download it to open",
         "directory-info": "Files: {count} · {size}",
         "download-all": "Download all (ZIP)",
+        "copy-raw-link": "Copy raw link: it contains the key to the whole folder",
         "download-zip": "Download the folder as ZIP"
     },
     "upload": {

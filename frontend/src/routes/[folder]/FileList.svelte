@@ -22,6 +22,7 @@
     import FileEntry from "./FileEntry.svelte";
     import { decryptBlobAsString } from "$lib/crypt";
     import { type DecryptedFileView, fetchFile } from "$lib/files/download";
+    import { rawFileUrl } from "$lib/files/raw";
     import { buildTree } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import UploadEntry from "./UploadEntry.svelte";
@@ -176,6 +177,7 @@
                         {file}
                         onFetch={(onProgress, signal) =>
                             fetchFile(file, id, key, onProgress, signal)}
+                        getRawUrl={() => rawFileUrl(file, id, key)}
                         onDelete={ownedRef
                             ? () => deleteFile(ownedRef, file.id)
                             : undefined}
