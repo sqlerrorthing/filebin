@@ -24,8 +24,12 @@
             "generic": "Ошибка: {error}"
         }
     },
-    "head": {
-        "title": "Анонимное хранилище файлов с E2EE.\nМы уважаем вашу конфиденциальность!"
+    "home": {
+        "title": "Анонимная загрузка файлов",
+        "subtitle": "Загружайте файлы и папки бесплатно и без регистрации",
+        "limits": "До {fileSize} на файл, до {files} файлов и {folderSize} в папке.",
+        "encryption": "Файлы шифруются в браузере до отправки. Ключ есть только в ссылке, поэтому отправляйте её тем, кому доверяете.",
+        "enter-code": "У меня есть код папки"
     },
     "crypto": {
         "errors": {
@@ -42,7 +46,7 @@
         "back": "Вернуться в папку «{name}»"
     },
     "expiration": {
-        "label": "Срок хранения",
+        "label": "Хранить",
         "presets": {
             "hour": "1 час",
             "day": "1 день",
@@ -63,7 +67,6 @@
     },
     "files": {
         "drop-zone": "Перетащите файлы или папки сюда",
-        "limit-info": "До {limit}",
         "counter": "{count} из {max}",
         "empty": "Здесь пока нет файлов",
         "size-counter": "{used} из {max}",
@@ -76,7 +79,8 @@
         "copy-raw-link": "Скопировать raw-ссылку",
         "raw-link-file-hint": "Открывает только этот файл",
         "raw-link-folder-hint": "Даёт доступ ко всей папке",
-        "download-zip": "Скачать папку в ZIP"
+        "download-zip": "Скачать папку в ZIP",
+        "download-all-size": "Скачать всё (ZIP, {size})"
     },
     "upload": {
         "files": "Файлы",
@@ -103,7 +107,9 @@
             "directory-empty": "В выбранной папке нет файлов",
             "directory-too-many": "Папка не загружена. Файлов в ней: {count}, а поместится ещё {free}",
             "directory-too-large": "Папка не загружена. Она занимает {size}, а свободно {free}"
-        }
+        },
+        "add-files": "Добавить файлы",
+        "add-directory": "Добавить папку"
     },
     "share": {
         "modal": {
@@ -127,7 +133,7 @@
         }
     },
     "footer": {
-        "made-by": "Сделано с ♥️ {#link to=$authorUrl}{author}{/link}",
-        "source-code": "Исходный код доступен на {#link to=$url}{platform}{/link}"
+        "made-by": "Сделал {#link to=$authorUrl}{author}{/link}",
+        "source-code": "{#link to=$url}Исходный код{/link}"
     }
 }

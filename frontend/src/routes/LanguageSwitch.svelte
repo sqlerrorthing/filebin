@@ -6,21 +6,18 @@
     const currentLocale = getLocale();
 </script>
 
-<div class="flex flex-wrap items-center justify-center">
+<div class="flex items-center">
     {#each locales as l}
         <button
             class={cn(
-                "cursor-pointer border border-dotted border-transparent p-0.5",
-                currentLocale === l && "border-foreground"
+                "hover:text-foreground cursor-pointer px-2 py-2 uppercase",
+                currentLocale === l && "text-foreground font-semibold"
             )}
+            aria-pressed={currentLocale === l}
             onclick={() => setLocale(l)}
             title={`${m[`languages.${l}`]({}, { locale: l })} (${m[`languages.${l}`]()})`}
         >
-            <img
-                src="/lang/{l}.svg"
-                alt={l}
-                class="pointer-events-none h-4 w-5 object-cover select-none"
-            />
+            {l}
         </button>
     {/each}
 </div>

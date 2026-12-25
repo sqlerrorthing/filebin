@@ -156,11 +156,9 @@
             class={cn(
                 `border-muted-foreground bg-background text-foreground
                 focus:border-primary aspect-5/6 max-w-10 min-w-0 flex-1 border
-                border-dashed p-0 text-center font-mono
-                text-[clamp(1rem,4vw,1.125rem)] tracking-widest outline-none
-                focus:border-solid`,
-                (values[i]?.trim().length ?? 0) > 0 &&
-                    "border-primary border-solid",
+                p-0 text-center font-mono text-[clamp(1rem,4vw,1.125rem)]
+                tracking-widest outline-none `,
+                (values[i]?.trim().length ?? 0) > 0 && "border-primary",
                 uppercase && "uppercase"
             )}
         />

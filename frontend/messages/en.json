@@ -24,8 +24,12 @@
             "generic": "Error: {error}"
         }
     },
-    "head": {
-        "title": "Anonymous E2EE File storage.\nWe respect your privacy!"
+    "home": {
+        "title": "Anonymous file upload",
+        "subtitle": "Upload files and folders for free, no account needed",
+        "limits": "Up to {fileSize} per file, {files} files and {folderSize} per folder.",
+        "encryption": "Files are encrypted in your browser before upload. Only the link holds the key, so send it to people you trust.",
+        "enter-code": "I have a folder code"
     },
     "crypto": {
         "errors": {
@@ -42,7 +46,7 @@
         "back": "Back to folder “{name}”"
     },
     "expiration": {
-        "label": "Keep files for",
+        "label": "Keep for",
         "presets": {
             "hour": "1 hour",
             "day": "1 day",
@@ -63,7 +67,6 @@
     },
     "files": {
         "drop-zone": "Drop files or folders here",
-        "limit-info": "Up to {limit}",
         "counter": "{count} of {max}",
         "empty": "No files here yet",
         "size-counter": "{used} of {max}",
@@ -76,7 +79,8 @@
         "copy-raw-link": "Copy raw link",
         "raw-link-file-hint": "Opens only this file",
         "raw-link-folder-hint": "Gives access to the whole folder",
-        "download-zip": "Download the folder as ZIP"
+        "download-zip": "Download the folder as ZIP",
+        "download-all-size": "Download all (ZIP, {size})"
     },
     "upload": {
         "files": "Files",
@@ -103,7 +107,9 @@
             "directory-empty": "The selected folder has no files",
             "directory-too-many": "The folder was not uploaded. It has {count} files, but only {free} more fit",
             "directory-too-large": "The folder was not uploaded. It takes {size}, but only {free} is free"
-        }
+        },
+        "add-files": "Add files",
+        "add-directory": "Add a folder"
     },
     "share": {
         "modal": {
@@ -127,7 +133,7 @@
         }
     },
     "footer": {
-        "made-by": "Made with ♥️ by {#link to=$authorUrl}{author}{/link}",
-        "source-code": "Source code available on {#link to=$url}{platform}{/link}"
+        "made-by": "Made by {#link to=$authorUrl}{author}{/link}",
+        "source-code": "{#link to=$url}Source code{/link}"
     }
 }

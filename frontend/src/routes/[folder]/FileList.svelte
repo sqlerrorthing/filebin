@@ -156,7 +156,7 @@
 {:else if error}
     <ErrorBanner {error} />
 {:else}
-    <div class="flex flex-col gap-3">
+    <div class="flex flex-col gap-4">
         <div
             class="text-muted-foreground flex flex-wrap justify-between gap-x-3
                 text-sm"
@@ -177,13 +177,25 @@
             </span>
         </div>
 
+        <UploadSummary {uploads} />
+
+        {#if visibleUploads.length > 0}
+            <FileTree directory={uploadTree} getKey={(upload) => upload.id}>
+                {#snippet entry(upload)}
+                    <UploadEntry {upload} />
+                {/snippet}
+                {#snippet details(directory)}
+                    <DirectoryUpload
+                        path={directory.path}
+                        uploads={uploads.filter((u) =>
+                            u.path.startsWith(`${directory.path}/`)
+                        )}
+                    />
+                {/snippet}
+            </FileTree>
+        {/if}
+
         {#if files.size > 0}
-            <DownloadAll
-                name={activeFolder.decrypted?.name ||
-                    m["folders.default-name"]()}
-                files={fileTree.allFiles}
-                folderId={id}
-            />
             <FileTree directory={fileTree} getKey={(file) => file.id.value}>
                 {#snippet entry(file)}
                     <FileEntry
@@ -214,22 +226,14 @@
             </p>
         {/if}
 
-        <UploadSummary {uploads} />
-
-        {#if visibleUploads.length > 0}
-            <FileTree directory={uploadTree} getKey={(upload) => upload.id}>
-                {#snippet entry(upload)}
-                    <UploadEntry {upload} />
-                {/snippet}
-                {#snippet details(directory)}
-                    <DirectoryUpload
-                        path={directory.path}
-                        uploads={uploads.filter((u) =>
-                            u.path.startsWith(`${directory.path}/`)
-                        )}
-                    />
-                {/snippet}
-            </FileTree>
+        {#if files.size > 0}
+            <DownloadAll
+                name={activeFolder.decrypted?.name ||
+                    m["folders.default-name"]()}
+                files={fileTree.allFiles}
+                bytes={usedBytes}
+                folderId={id}
+            />
         {/if}
     </div>
 {/if}

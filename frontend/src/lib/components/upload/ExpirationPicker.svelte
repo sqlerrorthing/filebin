@@ -19,10 +19,11 @@
 </script>
 
 <div class="flex flex-col items-center gap-2">
-    <label class="flex items-center gap-2 text-sm">
+    <label class="flex items-center gap-2">
         {m["expiration.label"]()}
         <select
-            class="bg-card cursor-pointer border px-2 py-2"
+            class="bg-background border-muted-foreground h-11 cursor-pointer
+                border px-2"
             bind:value={expirationStore.choice}
             onchange={save}
         >
@@ -42,7 +43,8 @@
                 inputmode="numeric"
                 min="1"
                 step="1"
-                class="bg-card w-24 border px-2 py-2 text-sm"
+                class="bg-background border-muted-foreground h-11 w-24 border
+                    px-2"
                 class:border-destructive={isInvalid}
                 aria-label={m["expiration.amount"]()}
                 aria-invalid={isInvalid}
@@ -50,7 +52,8 @@
                 oninput={save}
             />
             <select
-                class="bg-card cursor-pointer border px-2 py-2 text-sm"
+                class="bg-background border-muted-foreground h-11 cursor-pointer
+                    border px-2 text-sm"
                 aria-label={m["expiration.unit"]()}
                 bind:value={expirationStore.unit}
                 onchange={save}

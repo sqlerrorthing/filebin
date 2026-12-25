@@ -209,35 +209,40 @@
 {:else if errorMessage}
     <ErrorBanner error={errorMessage} />
 {:else if activeFolder.decrypted}
-    <div class="flex flex-col gap-3">
-        <div class="flex">
+    <div class="flex flex-col gap-4">
+        <div class="flex items-center">
             <div class="min-w-0 flex-1">
                 <FolderName />
             </div>
 
-            <div class="flex items-center gap-1">
+            <div class="flex items-center">
                 <button
-                    class="hover:bg-muted cursor-pointer px-3 py-2"
+                    class="hover:bg-muted flex h-11 w-11 cursor-pointer
+                        items-center justify-center"
                     onclick={copyLink}
                     title={isLinkCopied
                         ? m["common.actions.copied"]()
                         : m["common.actions.copy-link"]()}
                 >
                     {#if isLinkCopied}
-                        <Check class="h-4 w-4 text-green-500" />
+                        <Check class="h-5 w-5 text-green-500" />
                     {:else}
-                        <Link class="h-4 w-4" />
+                        <Link class="h-5 w-5" />
                     {/if}
                 </button>
                 <button
-                    class="hover:bg-muted cursor-pointer px-3 py-2"
+                    class="hover:bg-muted flex h-11 w-11 cursor-pointer
+                        items-center justify-center"
                     onclick={() => (isSharing = true)}
                     title={m["share.modal.title"]()}
                 >
-                    <Share2 class="h-4 w-4" />
+                    <Share2 class="h-5 w-5" />
                 </button>
                 {#if activeFolder.token}
-                    <ConfirmButton onConfirm={deleteFolder} class="px-3 py-2" />
+                    <ConfirmButton
+                        onConfirm={deleteFolder}
+                        class="h-11 min-w-11 justify-center px-3"
+                    />
                 {/if}
             </div>
         </div>

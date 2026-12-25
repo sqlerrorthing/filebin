@@ -37,11 +37,12 @@
     <span class="font-medium tabular-nums">{percent}%</span>
 {/if}
 <button
-    class="hover:bg-muted cursor-pointer p-2"
+    class="hover:bg-muted flex h-11 w-11 cursor-pointer items-center
+        justify-center"
     onclick={cancel}
     title={m["common.actions.cancel"]()}
 >
-    <X class="h-4 w-4" />
+    <X class="h-5 w-5" />
 </button>
 {#if failed.length > 0}
     <span class="text-destructive w-full text-sm">

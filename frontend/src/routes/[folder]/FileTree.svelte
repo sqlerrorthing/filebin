@@ -18,7 +18,7 @@
     } = $props();
 </script>
 
-<div class="flex flex-col gap-1">
+<div class="flex flex-col">
     {#each directory.directories as child (child.path)}
         <DirectoryEntry directory={child} {getKey} {entry} {details} />
     {/each}

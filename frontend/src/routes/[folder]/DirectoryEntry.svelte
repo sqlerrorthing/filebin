@@ -1,7 +1,7 @@
 <script lang="ts" generics="T">
     import type { TreeDirectory } from "$lib/files/tree";
     import { cn } from "$lib/utils";
-    import { ChevronRight, Folder, FolderOpen } from "@lucide/svelte";
+    import { ChevronRight } from "@lucide/svelte";
     import type { Snippet } from "svelte";
     import FileTree from "./FileTree.svelte";
 
@@ -18,19 +18,19 @@
     } = $props();
 
     let isOpen = $state(false);
-
-    const Icon = $derived(isOpen ? FolderOpen : Folder);
 </script>
 
-<div class="flex w-full flex-col gap-1">
-    <div class="flex w-full flex-wrap items-center gap-x-2">
+<div class="flex w-full flex-col">
+    <div
+        class="border-border flex w-full flex-wrap items-center gap-x-2
+            border-b"
+    >
         <button
             class="hover:text-muted-foreground flex min-w-1/3 flex-1
-                cursor-pointer items-center gap-2 py-1 text-left"
+                cursor-pointer items-center gap-2 py-3 text-left"
             onclick={() => (isOpen = !isOpen)}
             aria-expanded={isOpen}
         >
-            <Icon class="h-5 w-5 shrink-0" />
             <span class="min-w-0 truncate" title={directory.path}>
                 {directory.name}
             </span>
@@ -46,7 +46,7 @@
     </div>
 
     {#if isOpen}
-        <div class="border-muted ml-2 border-l pl-3">
+        <div class="pl-6">
             <FileTree {directory} {getKey} {entry} {details} />
         </div>
     {/if}
