@@ -10,9 +10,12 @@
 
     let {
         onConfirm,
+        label,
         class: className,
     }: {
         onConfirm: () => Promise<void>;
+        /** Shown next to the icon until the first click. */
+        label?: string;
         class?: string;
     } = $props();
 
@@ -60,6 +63,7 @@
         <LoaderCircle class="h-4 w-4 animate-spin" />
     {:else if step === "idle"}
         <Trash class="h-4 w-4" />
+        {#if label}<span class="text-sm/4">{label}</span>{/if}
     {:else}
         <Check class="h-4 w-4" />
         <span class="text-sm/4">{m["common.actions.confirm"]()}</span>

@@ -17,6 +17,7 @@
             "preview": "Просмотр",
             "cancel": "Отменить",
             "retry": "Повторить",
+            "more": "Ещё",
             "home": "На главную"
         },
         "errors": {
@@ -72,6 +73,8 @@
         "no-preview": "Браузер не может показать этот файл. Скачайте его, чтобы открыть",
         "directory-info": "Файлов: {count} · {size}",
         "download-all": "Скачать всё (ZIP)",
+        "copy-raw-link": "Скопировать raw-ссылку",
+        "raw-link-hint": "Даёт доступ ко всей папке",
         "download-zip": "Скачать папку в ZIP"
     },
     "upload": {

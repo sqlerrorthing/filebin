@@ -1,0 +1,21 @@
+[package]
+name = "raw"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+service.path = "../service"
+domain.path = "../domain"
+files.path = "../files"
+folders.path = "../folders"
+futures-core.workspace = true
+futures-util.workspace = true
+bytes.workspace = true
+derive-new.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+aes.workspace = true
+ctr.workspace = true
+ghash.workspace = true

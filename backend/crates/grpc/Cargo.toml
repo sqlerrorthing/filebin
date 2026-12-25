@@ -48,6 +48,8 @@ share.path = "../share"
 utils.path = "../utils"
 amqprs.workspace = true
 wildmatch = "2.6.1"
+axum = { version = "0.8.9", default-features = false, features = ["query"] }
+raw.path = "../raw"
 
 [features]
 default = []

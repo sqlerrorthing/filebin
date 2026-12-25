@@ -22,6 +22,7 @@
     import FileEntry from "./FileEntry.svelte";
     import { decryptBlobAsString } from "$lib/crypt";
     import { type DecryptedFileView, fetchFile } from "$lib/files/download";
+    import { rawFileUrl } from "$lib/files/raw";
     import { buildTree } from "$lib/files/tree";
     import * as m from "$lib/paraglide/messages";
     import UploadEntry from "./UploadEntry.svelte";
@@ -45,6 +46,7 @@
 
     let isLoading = $state(true);
     let error = $state<string | null>(null);
+    let isShiftHeld = $state(false);
 
     const files = new SvelteMap<string, DecryptedFileView>();
     /** Files deleted while a list request was running must not come back. */
@@ -134,6 +136,12 @@
     }
 </script>
 
+<svelte:window
+    onkeydown={(event) => (isShiftHeld = event.shiftKey)}
+    onkeyup={(event) => (isShiftHeld = event.shiftKey)}
+    onblur={() => (isShiftHeld = false)}
+/>
+
 {#if isLoading}
     <div class="flex items-center justify-center">
         <LoaderCircle class="h-auto w-8 animate-spin" />
@@ -174,8 +182,10 @@
                 {#snippet entry(file)}
                     <FileEntry
                         {file}
+                        {isShiftHeld}
                         onFetch={(onProgress, signal) =>
                             fetchFile(file, id, key, onProgress, signal)}
+                        getRawUrl={() => rawFileUrl(file, id, key)}
                         onDelete={ownedRef
                             ? () => deleteFile(ownedRef, file.id)
                             : undefined}

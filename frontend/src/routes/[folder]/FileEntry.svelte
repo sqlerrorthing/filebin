@@ -1,5 +1,6 @@
 <script lang="ts">
     import {
+        Check,
         File,
         Download,
         FileImage,
@@ -9,10 +10,12 @@
         FileArchive,
         FileCode,
         FileSpreadsheet,
+        Link,
         X,
     } from "@lucide/svelte";
     import { onDestroy } from "svelte";
     import ConfirmButton from "$lib/components/ConfirmButton.svelte";
+    import Menu from "$lib/components/Menu.svelte";
     import ProgressBar from "$lib/components/ProgressBar.svelte";
     import { type DecryptedFileView, saveFile } from "$lib/files/download";
     import { previewFormat } from "$lib/files/preview";
@@ -23,21 +26,28 @@
 
     let {
         file,
+        isShiftHeld,
         onDelete,
         onFetch,
+        getRawUrl,
     }: {
         file: DecryptedFileView;
+        /** Shows all buttons of the row under the pointer instead of the menu. */
+        isShiftHeld: boolean;
         onDelete?: () => Promise<void>;
         onFetch: (
             onProgress: (percent: number) => void,
             signal: AbortSignal
         ) => Promise<Blob>;
+        getRawUrl: () => Promise<string>;
     } = $props();
 
     let progress = $state(0);
     let error = $state<string | null>(null);
     let fetching = $state.raw<AbortController | null>(null);
     let preview = $state.raw<Blob | null>(null);
+    let isLinkCopied = $state(false);
+    let isHovered = $state(false);
 
     const fileName = $derived(baseName(file.metadata.path));
     const format = $derived(previewFormat(file));
@@ -68,6 +78,16 @@
         } finally {
             fetching = null;
         }
+    }
+
+    async function copyRawLink(closeMenu?: () => void) {
+        await navigator.clipboard.writeText(await getRawUrl());
+
+        isLinkCopied = true;
+        setTimeout(() => {
+            isLinkCopied = false;
+            closeMenu?.();
+        }, 1000);
     }
 
     async function handleDelete() {
@@ -118,7 +138,21 @@
     </span>
 {/snippet}
 
-<div class="flex w-full flex-col gap-1">
+{#snippet linkIcon()}
+    {#if isLinkCopied}
+        <Check class="h-4 w-4 text-green-500" />
+    {:else}
+        <Link class="h-4 w-4" />
+    {/if}
+{/snippet}
+
+<div
+    class="flex w-full flex-col gap-1"
+    role="group"
+    aria-label={fileName}
+    onpointerenter={() => (isHovered = true)}
+    onpointerleave={() => (isHovered = false)}
+>
     <div class="flex w-full items-center gap-2">
         {#if format}
             <button
@@ -158,8 +192,46 @@
                     <Download class="h-4 w-4" />
                 </button>
             {/if}
-            {#if onDelete}
-                <ConfirmButton onConfirm={handleDelete} class="p-2" />
+            {#if isShiftHeld && isHovered}
+                <button
+                    class="hover:bg-muted cursor-pointer p-2"
+                    onclick={() => copyRawLink()}
+                    title={isLinkCopied
+                        ? m["common.actions.copied"]()
+                        : `${m["files.copy-raw-link"]()}. ${m["files.raw-link-hint"]()}`}
+                >
+                    {@render linkIcon()}
+                </button>
+                {#if onDelete}
+                    <ConfirmButton onConfirm={handleDelete} class="p-2" />
+                {/if}
+            {:else}
+                <Menu class="p-2">
+                    {#snippet children(close)}
+                        <button
+                            class="hover:bg-muted flex cursor-pointer
+                                items-center gap-2 px-3 py-2.5 text-left"
+                            onclick={() => copyRawLink(close)}
+                        >
+                            {@render linkIcon()}
+                            <span class="flex flex-col text-sm">
+                                {isLinkCopied
+                                    ? m["common.actions.copied"]()
+                                    : m["files.copy-raw-link"]()}
+                                <span class="text-muted-foreground text-xs">
+                                    {m["files.raw-link-hint"]()}
+                                </span>
+                            </span>
+                        </button>
+                        {#if onDelete}
+                            <ConfirmButton
+                                onConfirm={() => handleDelete().finally(close)}
+                                label={m["common.actions.delete"]()}
+                                class="px-3 py-2.5"
+                            />
+                        {/if}
+                    {/snippet}
+                </Menu>
             {/if}
         </div>
     </div>
