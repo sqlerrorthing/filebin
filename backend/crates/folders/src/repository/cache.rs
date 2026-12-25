@@ -1,5 +1,6 @@
 use crate::repository::FoldersRepository;
 use cache::Cache;
+use chrono::{DateTime, Utc};
 use domain::models::folders;
 use storage::Storage;
 
@@ -24,6 +25,14 @@ where
             repo.find_folder_by_public_id(public_id).await
         })
         .await
+    }
+
+    async fn find_expired_folders(
+        &self,
+        now: DateTime<Utc>,
+        limit: u64,
+    ) -> Result<Vec<folders::Model>, Self::Error> {
+        self.repository().find_expired_folders(now, limit).await
     }
 
     async fn new_folder(

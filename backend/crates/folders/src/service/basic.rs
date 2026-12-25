@@ -1,6 +1,6 @@
 use crate::repository::FoldersRepository;
 use crate::service::{CreateFolderError, FoldersService, RenameFolderError};
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use derive_new::new;
 use domain::models::folders;
 use files::service::FilesService;
@@ -15,6 +15,25 @@ use updates::service::{FolderUpdateKind, UpdatesService};
 
 /// Max size of the encrypted name in bytes: 32 characters, up to 4 bytes each in UTF-8
 const MAX_FOLDER_NAME_SIZE: usize = 32 * 4;
+
+const MIN_LIFETIME: Duration = Duration::from_secs(60);
+const MAX_LIFETIME: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// How many expired folders are loaded at once
+const EXPIRED_BATCH_SIZE: u64 = 100;
+
+fn expiration_date(
+    now: DateTime<Utc>,
+    expires: Option<Duration>,
+) -> Result<DateTime<Utc>, CreateFolderError> {
+    let lifetime = expires.unwrap_or(MAX_LIFETIME);
+
+    if !(MIN_LIFETIME..=MAX_LIFETIME).contains(&lifetime) {
+        return Err(CreateFolderError::InvalidExpiration);
+    }
+
+    Ok(now + lifetime)
+}
 
 #[derive(Debug, Clone, new)]
 pub struct BasicFoldersService<FR, FS, IGS, US> {
@@ -90,6 +109,29 @@ where
             })
     }
 
+    async fn delete_expired_folders(&self) -> Result<u64, Self::Error> {
+        let mut deleted = 0;
+
+        loop {
+            let folders = self
+                .folder_repository
+                .find_expired_folders(Utc::now(), EXPIRED_BATCH_SIZE)
+                .await
+                .map_err(Error::Repository)?;
+            let is_last = (folders.len() as u64) < EXPIRED_BATCH_SIZE;
+
+            for folder in folders {
+                if self.delete_folder(folder.id).await? {
+                    deleted += 1;
+                }
+            }
+
+            if is_last {
+                return Ok(deleted);
+            }
+        }
+    }
+
     async fn rename_folder(
         &self,
         folder_id: folders::Id,
@@ -153,19 +195,12 @@ where
             _ => return Err(business!(CreateFolderError::NameTooLong)),
         }
 
-        let expired_at = expires
-            .map(|expires| {
-                TimeDelta::from_std(expires)
-                    .ok()
-                    .and_then(|expires| Utc::now().checked_add_signed(expires))
-                    .ok_or(business!(CreateFolderError::InvalidExpiration))
-            })
-            .transpose()?;
+        let expired_at = expiration_date(Utc::now(), expires).map_err(|e| business!(e))?;
 
         let model = folders::NewFolder {
             public_id: self.id_generator_service.next_public_folder_id(),
             encrypted_name,
-            expired_at,
+            expired_at: Some(expired_at),
         };
 
         self.folder_repository
@@ -173,5 +208,37 @@ where
             .await
             .map_err(Error::Repository)
             .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_without_expiration_gets_the_longest_lifetime() {
+        let now = Utc::now();
+        assert_eq!(expiration_date(now, None).unwrap(), now + MAX_LIFETIME);
+    }
+
+    #[test]
+    fn lifetime_must_be_within_limits() {
+        let now = Utc::now();
+        let second = Duration::from_secs(1);
+
+        for lifetime in [MIN_LIFETIME, MAX_LIFETIME] {
+            assert_eq!(
+                expiration_date(now, Some(lifetime)).unwrap(),
+                now + lifetime
+            );
+        }
+        for lifetime in [
+            Duration::ZERO,
+            MIN_LIFETIME - second,
+            MAX_LIFETIME + second,
+            Duration::MAX,
+        ] {
+            assert!(expiration_date(now, Some(lifetime)).is_err());
+        }
     }
 }

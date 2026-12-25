@@ -44,6 +44,7 @@ message LimitsResponse {
 
 message CreateFolderRequest {
   required FolderName name = 1;
+  // From 1 minute to 365 days. If missing, the folder lives for 365 days.
   optional google.protobuf.Duration expires = 2;
 }
 

@@ -18,7 +18,7 @@ async-trait.workspace = true
 config_impl = { package = "config", version = "0.15.25", default-features = false, features = ["yaml", "serde_json"] }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
 migration.path = "../migration"

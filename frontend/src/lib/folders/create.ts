@@ -8,7 +8,8 @@ import {
 
 export async function createFolder(
     key: CryptoKey,
-    name: string
+    name: string,
+    lifetimeSeconds: number
 ): Promise<OwnedFolder> {
     const createFolder = useGrpc(folderClient.createFolder);
 
@@ -18,6 +19,7 @@ export async function createFolder(
 
     await createFolder.call({
         name: folder_name,
+        expires: { seconds: BigInt(lifetimeSeconds) },
     });
 
     if (createFolder.error) {

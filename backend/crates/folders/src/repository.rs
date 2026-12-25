@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use domain::models::folders;
 use service::service;
 
@@ -13,6 +14,10 @@ pub trait FoldersRepository {
         &self,
         public_id: folders::PublicId,
     ) -> Option<folders::Model>;
+
+    /// Returns up to `limit` folders that expired before `now`, the oldest first
+    #[result]
+    async fn find_expired_folders(&self, now: DateTime<Utc>, limit: u64) -> Vec<folders::Model>;
 
     #[result]
     async fn new_folder(&self, new_folder: folders::NewFolder) -> folders::Model;

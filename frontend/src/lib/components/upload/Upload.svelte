@@ -1,4 +1,5 @@
 <script lang="ts">
+    import ExpirationPicker from "./ExpirationPicker.svelte";
     import { FileUp, FolderUp, LoaderCircle } from "@lucide/svelte";
     import * as m from "$lib/paraglide/messages";
     import { exportKey, generateCryptoKey } from "$lib/crypt";
@@ -19,6 +20,7 @@
         toSource,
         type UploadSource,
     } from "$lib/files/sources";
+    import { expirationStore } from "$lib/stores/expiration.svelte";
     import { portal } from "$lib/actions/portal";
 
     let {
@@ -85,10 +87,17 @@
                     return;
                 }
 
+                const lifetime = expirationStore.seconds;
+                if (lifetime === null) {
+                    error = m["expiration.invalid"]();
+                    return;
+                }
+
                 const key = await generateCryptoKey();
                 const folder = await createFolder(
                     key,
-                    m["folders.default-name"]()
+                    m["folders.default-name"](),
+                    lifetime
                 );
 
                 await activeFolder.set(folder.folder!!, key, folder.token!!);
@@ -333,3 +342,7 @@
         {m["upload.directory"]()}
     </button>
 </div>
+
+{#if newFolder}
+    <ExpirationPicker />
+{/if}

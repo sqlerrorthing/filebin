@@ -30,6 +30,10 @@ pub trait FoldersService {
     #[result]
     async fn delete_folder(&self, folder_id: folders::Id) -> bool;
 
+    /// Deletes all expired folders with their files, returning how many were deleted
+    #[result]
+    async fn delete_expired_folders(&self) -> u64;
+
     #[result(RenameFolderError)]
     async fn rename_folder(
         &self,
@@ -43,6 +47,7 @@ pub trait FoldersService {
         public_id: folders::PublicId,
     ) -> Option<folders::Model>;
 
+    /// Without `expires` the folder lives for the longest allowed time
     #[result(CreateFolderError)]
     async fn create_folder(
         &self,
